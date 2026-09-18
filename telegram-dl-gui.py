@@ -84,6 +84,9 @@ async def main(page: ft.Page):
     # Page Window Configuration
     page.title = "Telegram Downloader & Media Manager (v3.9.0)"
     page.theme_mode = ft.ThemeMode.DARK
+    icon_file = os.path.join(PROJECT_ROOT, "assets", "icon.ico")
+    if os.path.exists(icon_file):
+        page.window.icon = icon_file
     page.window.width = 1150
     page.window.height = 750
     page.window.min_width = 1000
