@@ -516,7 +516,32 @@ async def main():
             
             if choice is None or choice == "Exit":
                 print("\n🔌 \033[1;34mDisconnecting from Telegram... Goodbye!\033[0m")
-                await client.disconnect()
+                
+                # 1. Cancel background scheduler if active
+                try:
+                    from modules.queue_manager import scheduler_task
+                    if scheduler_task and not scheduler_task.done():
+                        scheduler_task.cancel()
+                except Exception:
+                    pass
+
+                # 2. Cancel all pending background tasks before disconnecting
+                current_task = asyncio.current_task()
+                pending_tasks = [
+                    t for t in asyncio.all_tasks()
+                    if t is not current_task and not t.done()
+                ]
+                for t in pending_tasks:
+                    t.cancel()
+                if pending_tasks:
+                    await asyncio.gather(*pending_tasks, return_exceptions=True)
+
+                # 3. Disconnect from Telegram cleanly
+                try:
+                    if client.is_connected():
+                        await client.disconnect()
+                except Exception:
+                    pass
                 break
                 
             res = None
@@ -656,9 +681,27 @@ if __name__ == "__main__":
     # Ensure Windows asyncio policy is compatible
     if sys.platform == 'win32':
         asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
-        
+
+    def _asyncio_exception_handler(loop, context):
+        # Suppress harmless Telethon connection drop / cancelled future noise on exit
+        exc = context.get("exception")
+        msg = context.get("message", "")
+        if isinstance(exc, (ConnectionError, asyncio.CancelledError)) or "Connection to Telegram failed" in str(msg):
+            return
+        loop.default_exception_handler(context)
+
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+    loop.set_exception_handler(_asyncio_exception_handler)
+
     try:
-        asyncio.run(main())
+        loop.run_until_complete(main())
     except KeyboardInterrupt:
         print("\n\nScript interrupted by user. Exiting...")
+    finally:
+        try:
+            loop.run_until_complete(loop.shutdown_asyncgens())
+        except Exception:
+            pass
+        loop.close()
         sys.exit(0)

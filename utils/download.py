@@ -340,6 +340,9 @@ async def download_message_media(client: TelegramClient, message, chat_id, overr
     Downloads media from a given message if it satisfies filters.
     Handles rate-limits (FloodWaitError) and creates necessary directories.
     """
+    if not client or not client.is_connected():
+        return False, "Client is disconnected from Telegram."
+
     if not message or not message.media:
         return False, "No media found in message."
         
@@ -565,6 +568,8 @@ async def download_message_media(client: TelegramClient, message, chat_id, overr
                         ):
                             if getattr(TqdmDownloadProgress, 'is_canceled', False):
                                 raise asyncio.CancelledError("Download cancelled by user.")
+                            if not client.is_connected():
+                                raise ConnectionError("Client disconnected from Telegram.")
                                 
                             f_out.write(chunk)
                             chunk_len = len(chunk)
@@ -659,6 +664,18 @@ async def download_message_media(client: TelegramClient, message, chat_id, overr
                 except Exception:
                     pass
                 raise
+            except (ConnectionError, OSError) as e:
+                try:
+                    progress.close()
+                except Exception:
+                    pass
+                if not client.is_connected():
+                    return False, "Disconnected from Telegram."
+                if attempt == retry_count - 1:
+                    return False, f"Connection failed after {retry_count} attempts: {str(e)}"
+                tqdm.write(f"\n⚠️ \033[1;33m[WARNING] Connection interrupted (Attempt {attempt+1}/{retry_count}): {str(e)}. Retrying in 2 seconds...\033[0m")
+                await asyncio.sleep(2)
+                progress = TqdmDownloadProgress(filename, file_size, position)
             except Exception as e:
                 progress.close()
                 if attempt == retry_count - 1:

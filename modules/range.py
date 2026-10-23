@@ -124,6 +124,9 @@ async def download_range(client, start_link: str, end_link: str, override_types=
                             tqdm.write(f"❌ \033[1;31m[FAILED] {result}\033[0m")
                             fail_count += 1
                             
+    except (KeyboardInterrupt, asyncio.CancelledError):
+        print("\n🛑 \033[1;31mRange download cancelled by user.\033[0m")
+        return False
     except Exception as e:
         print(f"❌ \033[1;31m[ERROR] Failed during range download: {str(e)}\033[0m", file=sys.stderr)
         return False

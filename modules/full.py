@@ -90,15 +90,25 @@ async def download_full(client, chat_input: str, override_types=None, limit=None
             # Queue the message for concurrent workers
             await queue.put(message)
                 
+    except (KeyboardInterrupt, asyncio.CancelledError):
+        tqdm.write("\n🛑 \033[1;31mFull download cancelled by user.\033[0m")
+        for w in workers:
+            w.cancel()
+        await asyncio.gather(*workers, return_exceptions=True)
+        return False
     except Exception as e:
         tqdm.write(f"❌ \033[1;31m[ERROR] An error occurred during chat iteration: {str(e)}\033[0m")
     finally:
-        # Send sentinels to workers to trigger exit
+        # Send sentinels and cancel any remaining workers
         for _ in range(max_concurrent):
-            await queue.put(None)
-            
-        # Wait for all workers to complete
-        await asyncio.gather(*workers)
+            try:
+                queue.put_nowait(None)
+            except Exception:
+                pass
+        for w in workers:
+            if not w.done():
+                w.cancel()
+        await asyncio.gather(*workers, return_exceptions=True)
         
     print(f"\n📊 \033[1;35mCHAT DOWNLOAD SUMMARY\033[0m")
     print(f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
