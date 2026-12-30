@@ -4,7 +4,7 @@ import re
 # e.g., https://t.me/c/123456789/456 (private) or https://t.me/channel_name/456 (public)
 # Also supports topic/thread links: https://t.me/channel_name/7844/11632
 TG_LINK_REGEX = re.compile(
-    r'(?:https?://)?(?:t|telegram)\.me/(c/)?([a-zA-Z0-9_.-]+)/(\d+)(?:/(\d+))?'
+    r'(?:https?://)?(?:t|telegram)\.me/(?:(c/)|(?!c/))([a-zA-Z0-9_.-]+)/(\d+)(?:/(\d+))?'
 )
 
 def parse_telegram_link(link: str):
