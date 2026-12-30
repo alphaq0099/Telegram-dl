@@ -4,7 +4,6 @@ import re
 import sys
 import asyncio
 import time
-import inspect
 import shutil
 from datetime import datetime
 from tqdm import tqdm
@@ -12,53 +11,9 @@ from telethon import TelegramClient
 from telethon.errors import FloodWaitError
 from telethon.tl.types import MessageService, MessageActionTopicCreate
 from utils.archive import is_archived, add_to_archive
-
 from utils.auth import PROJECT_ROOT
-
-def get_config():
-    """Reads configuration from config.json, fallback to defaults if error."""
-    config_path = os.path.join(PROJECT_ROOT, 'config.json')
-    defaults = {
-        "download_dir": "./downloads",
-        "media_types": ["photo", "video", "document", "audio", "voice", "sticker"],
-        "chunk_size_kb": 1024,
-        "max_concurrent_downloads": 3,
-        "max_download_speed_kbps": 0,
-        "file_name_template": "{chat_id}_{message_id}_{date}_{filename}",
-        "filter_min_size_mb": 0,
-        "filter_max_size_mb": 0,
-        "filter_after_date": "",
-        "filter_before_date": "",
-        "filter_filename_regex": "",
-        "filter_caption_regex": "",
-        "filter_allowed_extensions": [],
-        "monitored_chats": [],
-        "enable_gallery": True,
-        "cloud_upload_enabled": False,
-        "cloud_delete_local_after_upload": False,
-        "cloud_rclone_remote": "",
-        "cloud_remote_path": "telegram-dl/backups",
-        "tg_mirror_enabled": False,
-        "tg_mirror_target": "",
-        "monitor_date_organization": "none",
-        "monitor_bot_session_grouping": True,
-        "monitor_bot_session_gap_seconds": 60
-    }
-    if not os.path.exists(config_path):
-        try:
-            with open(config_path, 'w', encoding='utf-8') as f:
-                json.dump(defaults, f, indent=4)
-        except Exception:
-            pass
-        return defaults
-    try:
-        with open(config_path, 'r', encoding='utf-8') as f:
-            user_config = json.load(f)
-        merged = defaults.copy()
-        merged.update(user_config)
-        return merged
-    except Exception:
-        return defaults
+from utils.config import DEFAULT_CONFIG, get_config
+from utils.telegram_helpers import format_chat_title
 
 def get_media_type(message):
     """Determines the category/type of the media in a message."""
@@ -116,12 +71,17 @@ def get_media_filename(message, chat_id: str) -> str:
 
     date_str = message.date.strftime("%Y%m%d_%H%M%S") if message.date else "unknown"
     
-    formatted_name = template.format(
-        chat_id=str(chat_id),
-        message_id=str(message.id),
-        date=date_str,
-        filename=orig_filename
-    )
+    default_template = DEFAULT_CONFIG["file_name_template"]
+    format_kwargs = {
+        "chat_id": str(chat_id),
+        "message_id": str(message.id),
+        "date": date_str,
+        "filename": orig_filename,
+    }
+    try:
+        formatted_name = template.format(**format_kwargs)
+    except (KeyError, ValueError, IndexError):
+        formatted_name = default_template.format(**format_kwargs)
     
     return clean_filename(formatted_name)
 
@@ -260,21 +220,7 @@ async def get_safe_chat_name(client: TelegramClient, message, chat_id) -> str:
         if not chat:
             return str(chat_id)
             
-        # Determine appropriate name field
-        name = getattr(chat, 'title', None)  # For channels, groups, chats
-        if not name:
-            # For users/bots
-            first_name = getattr(chat, 'first_name', None)
-            last_name = getattr(chat, 'last_name', None)
-            if first_name:
-                name = first_name
-                if last_name:
-                    name = f"{first_name} {last_name}"
-            else:
-                name = getattr(chat, 'username', None)
-                
-        if not name:
-            name = str(chat_id)
+        name = format_chat_title(chat, fallback=str(chat_id))
             
         # Clean folder name of invalid filesystem characters
         cleaned = re.sub(r'[\\/*?:"<>|]', "_", name).strip()
@@ -324,18 +270,20 @@ async def get_forum_topic_name(client: TelegramClient, chat_id, topic_id: int) -
 
 _bot_sessions = {}
 _download_semaphore = None
+_download_semaphore_limit = None
 _download_semaphore_lock = asyncio.Lock()
 
 async def get_download_semaphore():
-    global _download_semaphore
+    global _download_semaphore, _download_semaphore_limit
     async with _download_semaphore_lock:
         config = get_config()
-        max_concurrent = config.get("max_concurrent_downloads", 3)
-        if _download_semaphore is None or _download_semaphore._value != max_concurrent:
+        max_concurrent = max(1, int(config.get("max_concurrent_downloads", 3)))
+        if _download_semaphore is None or _download_semaphore_limit != max_concurrent:
             _download_semaphore = asyncio.Semaphore(max_concurrent)
+            _download_semaphore_limit = max_concurrent
     return _download_semaphore
 
-async def download_message_media(client: TelegramClient, message, chat_id, override_types=None, is_monitor=False):
+async def download_message_media(client: TelegramClient, message, chat_id, override_types=None, is_monitor=False, cancel_event: asyncio.Event | None = None):
     """
     Downloads media from a given message if it satisfies filters.
     Handles rate-limits (FloodWaitError) and creates necessary directories.
@@ -560,13 +508,14 @@ async def download_message_media(client: TelegramClient, message, chat_id, overr
                             f_out.truncate(offset) # ensure file size is precisely offset
                             
                         # Download chunk by chunk
+                        request_size = min(max(int(config.get("chunk_size_kb", 512)), 64), 512) * 1024
                         async for chunk in client.iter_download(
                             file=file_to_download,
                             offset=offset,
-                            request_size=512 * 1024, # 512KB chunks (Telegram maximum limit for speed)
+                            request_size=request_size,
                             file_size=file_size
                         ):
-                            if getattr(TqdmDownloadProgress, 'is_canceled', False):
+                            if (cancel_event is not None and cancel_event.is_set()) or getattr(TqdmDownloadProgress, 'is_canceled', False):
                                 raise asyncio.CancelledError("Download cancelled by user.")
                             if not client.is_connected():
                                 raise ConnectionError("Client disconnected from Telegram.")
