@@ -19,6 +19,7 @@ downloads/
 config.json
 queue.json
 *.png
+!assets/screenshots/*.png
 *.jpg
 *.jpeg
 

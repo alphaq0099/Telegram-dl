@@ -18,22 +18,25 @@ Download photos, videos, documents, audio, voice notes, and stickers from public
 
 ---
 
-## ✨ What's New in `v3.10.0`
+## Overview
 
-A comprehensive **4-wave architectural hardening** release focused on reliability, data integrity, concurrency safety, security, and maintainability:
+Telegram Downloader is a cross-platform tool for archiving Telegram media reliably at scale. It combines a fast **Telethon**-based async engine with both a dark-themed **Flet Desktop GUI** and an interactive **Terminal UI (TUI)**, sharing a single configuration and SQLite archive.
 
-- **Fixed Full-Chat Worker Drain:** `download_full()` now drains all queued and in-flight downloads cleanly on normal completion instead of cancelling workers prematurely.
-- **Fixed Concurrency Semaphore Bug:** Replaced the broken `_value`-based semaphore recreation check so `max_concurrent_downloads` is strictly enforced across parallel downloads.
-- **Fixed Private Channel Link Parser:** Corrected regex backtracking in `utils/parser.py` so `https://t.me/c/<id>` links without a message ID resolve to `-100<id>` instead of username `'c'`.
-- **Fixed Duplicate Checker & Sequential Renamer:** Duplicate deletion now removes only the exact `(chat_id, message_id)` record (never sibling chats sharing a filename), handles chat names containing commas cleanly via Python grouping, and fixes an infinite collision loop in sequential batch renaming.
-- **Single Config & SQLite Ownership:** Centralized atomic, thread-safe config handling in `utils/config.py` and routed all SQLite access through `utils/archive.py` (WAL mode, context managers, cached one-time initialization).
-- **Gallery XSS Hardening:** Escaped all HTML text and attribute values in generated `gallery.html` files and only emits `t.me/c/` links when a valid numeric chat ID is available.
-- **Desktop GUI Lifecycle Hardening:**
-  - Added **Audio** and **Voice** checkboxes in Settings so saving never clears those media types.
-  - Offloaded statistics, archive search, and disk scans to background threads (`asyncio.to_thread`) to keep the UI responsive.
-  - Added safe updates for unmounted tab controls and graceful task cancellation + client disconnect on window close.
-  - Removed dead/unwired Settings handlers and duplicate utility code.
-- **Automated Tests & CI Ratchet:** Added `pytest` + `hypothesis` property tests, `scripts/check_invariants.py`, and `.github/workflows/ci.yml`.
+> For release notes and version history, see [GitHub Releases](https://github.com/Alex-0099/Telegram-dl/releases).
+
+---
+
+## 🖼️ Screenshots
+
+![Media Downloader](assets/screenshots/downloader.png)
+
+| History & Statistics | Live Monitor |
+| :---: | :---: |
+| ![History and Statistics](assets/screenshots/stats.png) | ![Live Monitor](assets/screenshots/monitor.png) |
+
+| Scheduled Queue | Settings |
+| :---: | :---: |
+| ![Scheduled Queue](assets/screenshots/scheduler.png) | ![Settings](assets/screenshots/settings.png) |
 
 ---
 
