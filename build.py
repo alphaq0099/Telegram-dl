@@ -9,13 +9,8 @@ def check_pyinstaller():
         import PyInstaller
         return True
     except ImportError:
-        print("PyInstaller is not installed. Installing it now...")
-        try:
-            subprocess.run([sys.executable, "-m", "pip", "install", "pyinstaller"], check=True)
-            return True
-        except Exception as e:
-            print(f"Failed to install PyInstaller: {str(e)}")
-            return False
+        print("Error: PyInstaller is not installed. Please install it with: pip install pyinstaller")
+        return False
 
 def build_executable():
     if not check_pyinstaller():

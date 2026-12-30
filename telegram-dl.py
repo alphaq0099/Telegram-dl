@@ -1,6 +1,5 @@
 import os
 import sys
-import json
 import asyncio
 import re
 import logging
@@ -11,7 +10,7 @@ from datetime import datetime
 import questionary
 from questionary import Style
 from utils.auth import get_client, authenticate_client
-from utils.download import get_config
+from utils.config import APP_VERSION, get_config, save_config
 from modules.single import download_single
 from modules.range import download_range
 from modules.full import download_full
@@ -51,7 +50,7 @@ def format_media_types(types_list):
 def print_header():
     """Clears the console and prints the Telegram Downloader header."""
     os.system('cls' if os.name == 'nt' else 'clear')
-    print("\033[1;36mTelegram Downloader (V3.9.0)\033[0m")
+    print(f"\033[1;36mTelegram Downloader (V{APP_VERSION})\033[0m")
     
     # Read download dir and allowed types to show status
     config = get_config()
@@ -65,17 +64,12 @@ def print_header():
     print(f"\033[1;30m🔍  {'Allowed Types:'.ljust(18)}\033[0m \033[1;34m{format_media_types(media_types)}\033[0m")
     print()
 
-from utils.auth import PROJECT_ROOT
-
 def update_config_file(new_config):
-    """Saves changes back to config.json."""
-    config_path = os.path.join(PROJECT_ROOT, 'config.json')
-    try:
-        with open(config_path, 'w', encoding='utf-8') as f:
-            json.dump(new_config, f, indent=2)
+    """Saves changes back to config.json using the shared atomic config helper."""
+    if save_config(new_config):
         print("\033[1;32m[SUCCESS] Configuration saved successfully!\033[0m")
-    except Exception as e:
-        print(f"\033[1;31m[ERROR] Failed to save configuration: {str(e)}\033[0m", file=sys.stderr)
+    else:
+        print("\033[1;31m[ERROR] Failed to save configuration.\033[0m", file=sys.stderr)
 
 async def handle_config_menu():
     """Sub-menu to edit config parameters interactively."""
@@ -282,7 +276,7 @@ async def handle_filters_menu(config):
     """Sub-menu to manage advanced download filters."""
     while True:
         os.system('cls' if os.name == 'nt' else 'clear')
-        print("\033[1;36mTelegram Downloader (V1.0.0)\033[0m")
+        print(f"\033[1;36mTelegram Downloader (V{APP_VERSION})\033[0m")
         print("\033[1;35m--- ADVANCED FILTER SETTINGS ---\033[0m")
         
         min_size = config.get("filter_min_size_mb", 0)
@@ -544,7 +538,6 @@ async def main():
                     pass
                 break
                 
-            res = None
             if choice == "Single Download":
                 print(f"\n{SUBTITLE_STYLE}")
                 print(" \033[1;35mMODE: SINGLE FILE DOWNLOAD\033[0m ")
@@ -670,7 +663,7 @@ async def main():
                 pass
                 
             os.system('cls' if os.name == 'nt' else 'clear')
-            print("\033[1;36mTelegram Downloader (V3.9.0)\033[0m")
+            print(f"\033[1;36mTelegram Downloader (V{APP_VERSION})\033[0m")
             print("\033[1;35m--- SCHEDULER QUEUE RUN ---\033[0m\n")
             print("⏰ \033[1;36mScheduled time reached! Starting download queue...\033[0m\n")
             from modules.queue_manager import process_queue
