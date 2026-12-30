@@ -2,7 +2,6 @@ import flet as ft
 import asyncio
 import os
 import sys
-import json
 import logging
 import traceback
 from datetime import datetime
@@ -10,22 +9,23 @@ from telethon import TelegramClient, events
 from telethon.errors import SessionPasswordNeededError
 from dotenv import load_dotenv
 import pyperclip
-import threading
 import time
 
-# Import core fixes from project root
-PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
-if PROJECT_ROOT not in sys.path:
-    sys.path.insert(0, PROJECT_ROOT)
+# Ensure project root is on sys.path before local imports
+_BOOTSTRAP_DIR = os.path.dirname(os.path.abspath(__file__))
+if _BOOTSTRAP_DIR not in sys.path:
+    sys.path.insert(0, _BOOTSTRAP_DIR)
 
 from utils.auth import PROJECT_ROOT
-from utils.download import get_config, TqdmDownloadProgress, download_message_media
+from utils.config import APP_VERSION, get_config, save_config
+from utils.download import TqdmDownloadProgress, download_message_media
 from utils.parser import parse_telegram_link, resolve_chat_entity
+from utils.telegram_helpers import format_size, format_chat_title, format_entity_label
+from utils.archive import get_archive_stats, search_archive
 from modules.range import download_range
 from modules.full import download_full
 from modules.queue_manager import load_queue, save_queue
-from utils.archive import DB_PATH
-from modules.search import find_file_on_disk, open_file_folder, format_size
+from modules.search import find_file_on_disk, open_file_folder
 
 # Handle windowed execution where stdout/stderr are None
 is_windowed = sys.stdout is None
@@ -51,18 +51,14 @@ logger = logging.getLogger("GUI_Debug")
 # Global Telethon Client Reference
 client = None
 
-def save_config(new_config):
-    """Saves updated config dictionary back to config.json."""
-    logger.debug("Saving updated config.json...")
-    config_path = os.path.join(PROJECT_ROOT, 'config.json')
+def _safe_update(control):
+    """Updates a Flet control safely, ignoring unmounted/detached control errors."""
+    if control is None:
+        return
     try:
-        with open(config_path, 'w', encoding='utf-8') as f:
-            json.dump(new_config, f, indent=4)
-        logger.info("config.json successfully saved.")
-        return True
-    except Exception as e:
-        logger.error(f"Error saving config.json: {str(e)}")
-        return False
+        control.update()
+    except (RuntimeError, AssertionError):
+        pass
 
 async def main(page: ft.Page):
     global client
@@ -82,7 +78,7 @@ async def main(page: ft.Page):
     page.overlay.append(scheduler_time_picker)
     
     # Page Window Configuration
-    page.title = "Telegram Downloader & Media Manager (v3.9.0)"
+    page.title = f"Telegram Downloader & Media Manager (v{APP_VERSION})"
     page.theme_mode = ft.ThemeMode.DARK
     icon_file = os.path.join(PROJECT_ROOT, "assets", "icon.ico")
     if os.path.exists(icon_file):
@@ -101,6 +97,50 @@ async def main(page: ft.Page):
     monitor_handler = None
     monitor_active = False
     active_gui_monitor_tasks = set()
+    _shutting_down = False
+
+    async def cleanup_on_disconnect(e=None):
+        """Gracefully cancels background tasks and disconnects the Telethon client on window close."""
+        nonlocal scheduler_armed, gui_scheduler_task, monitor_active, monitor_handler, _shutting_down
+        global client
+        if _shutting_down:
+            return
+        _shutting_down = True
+        logger.info("Window disconnecting; performing graceful shutdown cleanup...")
+
+        scheduler_armed = False
+        if gui_scheduler_task and not gui_scheduler_task.done():
+            gui_scheduler_task.cancel()
+            try:
+                await gui_scheduler_task
+            except (asyncio.CancelledError, Exception):
+                pass
+        gui_scheduler_task = None
+
+        monitor_active = False
+        if monitor_handler and client:
+            try:
+                client.remove_event_handler(monitor_handler)
+            except Exception as ex:
+                logger.debug(f"Error removing monitor handler on disconnect: {ex}")
+        monitor_handler = None
+
+        tasks_to_cancel = list(active_gui_monitor_tasks)
+        active_gui_monitor_tasks.clear()
+        for t in tasks_to_cancel:
+            if not t.done():
+                t.cancel()
+        if tasks_to_cancel:
+            await asyncio.gather(*tasks_to_cancel, return_exceptions=True)
+
+        if client:
+            try:
+                if client.is_connected():
+                    await client.disconnect()
+            except Exception as ex:
+                logger.debug(f"Error disconnecting Telethon client on shutdown: {ex}")
+
+    page.on_disconnect = cleanup_on_disconnect
 
     def on_focus_field(e):
         nonlocal focused_textfield
@@ -220,6 +260,8 @@ async def main(page: ft.Page):
     settings_media_photo = ft.Ref[ft.Checkbox]()
     settings_media_video = ft.Ref[ft.Checkbox]()
     settings_media_document = ft.Ref[ft.Checkbox]()
+    settings_media_audio = ft.Ref[ft.Checkbox]()
+    settings_media_voice = ft.Ref[ft.Checkbox]()
     settings_media_sticker = ft.Ref[ft.Checkbox]()
     
     settings_monitor_date_org = ft.Ref[ft.Dropdown]()
@@ -236,8 +278,6 @@ async def main(page: ft.Page):
     settings_mirror_target = ft.Ref[ft.TextField]()
     
     settings_status = ft.Ref[ft.Text]()
-    settings_add_monitored = ft.Ref[ft.TextField]()
-    settings_monitored_status = ft.Ref[ft.Text]()
     
     # Ref handles for Statistics fields
     stats_total_storage_text = ft.Ref[ft.Text]()
@@ -328,16 +368,6 @@ async def main(page: ft.Page):
         "speed": 0.0,
     }
 
-    def format_size(bytes_val):
-        if bytes_val is None:
-            return "Unknown"
-        bytes_val = float(bytes_val)
-        for unit in ['B', 'KB', 'MB', 'GB']:
-            if bytes_val < 1024.0:
-                return f"{bytes_val:.1f} {unit}"
-            bytes_val /= 1024.0
-        return f"{bytes_val:.1f} TB"
-
     def update_progress_status(status_text, color=None, progress_val=0.0, show_cancel=False):
         if active_download_status.current:
             active_download_status.current.value = status_text
@@ -388,9 +418,9 @@ async def main(page: ft.Page):
         if current_speed <= 0 and elapsed > 0:
             current_speed = received / elapsed
             
-        formatted_received = format_size(received)
-        formatted_total = format_size(total) if total else "Unknown Size"
-        formatted_speed = format_size(current_speed) + "/s" if current_speed > 0 else "0.0 B/s"
+        formatted_received = format_size(received, precision=1)
+        formatted_total = format_size(total, precision=1) if total else "Unknown Size"
+        formatted_speed = format_size(current_speed, precision=1) + "/s" if current_speed > 0 else "0.0 B/s"
         
         if total:
             percent = received / total
@@ -412,7 +442,11 @@ async def main(page: ft.Page):
         if active_download_cancel_btn.current and not active_download_cancel_btn.current.visible:
             active_download_cancel_btn.current.visible = True
             
-        page.update()
+        _safe_update(active_download_progress.current)
+        _safe_update(active_download_status.current)
+        _safe_update(active_download_details.current)
+        _safe_update(active_download_speed.current)
+        _safe_update(active_download_cancel_btn.current)
 
     TqdmDownloadProgress.gui_callback = on_download_progress
 
@@ -780,8 +814,8 @@ async def main(page: ft.Page):
             scheduler_enable_btn.current.icon = ft.Icons.CANCEL
             scheduler_start_time.current.disabled = True
             
-            scheduler_enable_btn.current.update()
-            scheduler_start_time.current.update()
+            _safe_update(scheduler_enable_btn.current)
+            _safe_update(scheduler_start_time.current)
             
             gui_scheduler_task = page.run_task(background_gui_scheduler_loop, h, m, s)
             update_progress_status(f"Scheduler armed for {h:02d}:{m:02d}:{s:02d}.", "#3B82F6", 0.0, show_cancel=False)
@@ -798,9 +832,9 @@ async def main(page: ft.Page):
             scheduler_status_text.current.value = "Scheduler: Idle"
             scheduler_status_text.current.color = "#9CA3AF"
             
-            scheduler_enable_btn.current.update()
-            scheduler_start_time.current.update()
-            scheduler_status_text.current.update()
+            _safe_update(scheduler_enable_btn.current)
+            _safe_update(scheduler_start_time.current)
+            _safe_update(scheduler_status_text.current)
             update_progress_status("Scheduler disabled.", "#9CA3AF", 0.0, show_cancel=False)
 
     async def background_gui_scheduler_loop(target_h, target_m, target_s):
@@ -819,33 +853,38 @@ async def main(page: ft.Page):
                 
                 if seconds_left <= 0:
                     logger.info("Scheduled target time reached! Triggering queue download...")
-                    scheduler_status_text.current.value = "Executing scheduled queue..."
-                    scheduler_status_text.current.color = "#10B981"
-                    scheduler_status_text.current.update()
+                    if scheduler_status_text.current:
+                        scheduler_status_text.current.value = "Executing scheduled queue..."
+                        scheduler_status_text.current.color = "#10B981"
+                        _safe_update(scheduler_status_text.current)
                     
                     await process_gui_queue(client)
                     
                     scheduler_armed = False
                     gui_scheduler_task = None
-                    scheduler_enable_btn.current.text = "Enable Scheduler"
-                    scheduler_enable_btn.current.bgcolor = "#3B82F6"
-                    scheduler_enable_btn.current.icon = ft.Icons.SCHEDULE
-                    scheduler_start_time.current.disabled = False
-                    scheduler_status_text.current.value = "Scheduler: Idle"
-                    scheduler_status_text.current.color = "#9CA3AF"
+                    if scheduler_enable_btn.current:
+                        scheduler_enable_btn.current.text = "Enable Scheduler"
+                        scheduler_enable_btn.current.bgcolor = "#3B82F6"
+                        scheduler_enable_btn.current.icon = ft.Icons.SCHEDULE
+                    if scheduler_start_time.current:
+                        scheduler_start_time.current.disabled = False
+                    if scheduler_status_text.current:
+                        scheduler_status_text.current.value = "Scheduler: Idle"
+                        scheduler_status_text.current.color = "#9CA3AF"
                     
-                    scheduler_enable_btn.current.update()
-                    scheduler_start_time.current.update()
-                    scheduler_status_text.current.update()
+                    _safe_update(scheduler_enable_btn.current)
+                    _safe_update(scheduler_start_time.current)
+                    _safe_update(scheduler_status_text.current)
                     break
                     
                 h_left, remainder = divmod(seconds_left, 3600)
                 m_left, s_left = divmod(remainder, 60)
                 countdown_str = f"Armed: ⌛ {h_left:02d}:{m_left:02d}:{s_left:02d} remaining..."
                 
-                scheduler_status_text.current.value = countdown_str
-                scheduler_status_text.current.color = "#3B82F6"
-                scheduler_status_text.current.update()
+                if scheduler_status_text.current:
+                    scheduler_status_text.current.value = countdown_str
+                    scheduler_status_text.current.color = "#3B82F6"
+                    _safe_update(scheduler_status_text.current)
                 
                 await asyncio.sleep(1)
         except asyncio.CancelledError:
@@ -866,7 +905,7 @@ async def main(page: ft.Page):
             lines = monitor_log_field.current.value.split("\n")
             if len(lines) > 200:
                 monitor_log_field.current.value = "\n".join(lines[-200:])
-            monitor_log_field.current.update()
+            _safe_update(monitor_log_field.current)
 
     def handle_toggle_monitor(e):
         nonlocal monitor_handler, monitor_active
@@ -913,16 +952,7 @@ async def main(page: ft.Page):
                     active_gui_monitor_tasks.add(current_task)
                 try:
                     chat = await event.get_chat()
-                    chat_title = getattr(chat, 'title', None)
-                    if not chat_title:
-                        first_name = getattr(chat, 'first_name', None)
-                        last_name = getattr(chat, 'last_name', None)
-                        if first_name:
-                            chat_title = f"{first_name} {last_name}".strip() if last_name else first_name
-                        else:
-                            chat_title = getattr(chat, 'username', None)
-                    if not chat_title:
-                        chat_title = "Unknown Chat"
+                    chat_title = format_chat_title(chat)
                         
                     message = event.message
                     log_to_monitor_feed(f"[NEW MEDIA] {chat_title}: Found media in message {message.id}")
@@ -1005,29 +1035,8 @@ async def main(page: ft.Page):
         try:
             entity = await resolve_chat_entity(client, chat_input)
             entity_id = entity.id
-            
-            # Resolve the title robustly
-            title = getattr(entity, 'title', None)
-            if not title:
-                first_name = getattr(entity, 'first_name', None)
-                last_name = getattr(entity, 'last_name', None)
-                if first_name:
-                    title = f"{first_name} {last_name}".strip() if last_name else first_name
-                else:
-                    title = getattr(entity, 'username', None)
-            if not title:
-                title = str(entity_id)
-                
-            # Append type label
-            from telethon.tl.types import Channel, Chat, User
-            label = "Chat"
-            if isinstance(entity, User):
-                label = "Bot" if entity.bot else "User"
-            elif isinstance(entity, Chat):
-                label = "Group"
-            elif isinstance(entity, Channel):
-                label = "Group" if getattr(entity, 'megagroup', False) else "Channel"
-                
+            title = format_chat_title(entity, fallback=str(entity_id))
+            label = format_entity_label(entity)
             title = f"{title} ({label})"
             
             identifier = getattr(entity, 'username', None)
@@ -1654,78 +1663,27 @@ async def main(page: ft.Page):
     # TAB 4: History & Statistics Layout
     # ----------------------------------------------------
     def load_statistics_data():
-        """Loads and calculates download stats from archive.db."""
-        if not os.path.exists(DB_PATH):
-            return {
-                "total_files": 0,
-                "total_size": 0,
-                "avg_size": 0,
-                "media_breakdown": [],
-                "top_chats": [],
-                "largest_files": []
-            }
-            
-        import sqlite3
-        conn = sqlite3.connect(DB_PATH)
-        cursor = conn.cursor()
-        
+        """Loads and calculates download stats via utils.archive (runs in worker thread)."""
         try:
-            # Create table if not exists just in case
-            cursor.execute('''
-                CREATE TABLE IF NOT EXISTS archive (
-                    chat_id TEXT,
-                    message_id INTEGER,
-                    filename TEXT,
-                    file_size INTEGER,
-                    downloaded_at TEXT,
-                    chat_name TEXT,
-                    caption TEXT,
-                    media_type TEXT,
-                    PRIMARY KEY (chat_id, message_id)
-                )
-            ''')
-            
-            # 1. Overall stats
-            cursor.execute("SELECT COUNT(*), SUM(file_size) FROM archive")
-            total_files, total_size = cursor.fetchone()
-            total_files = total_files or 0
-            total_size = total_size or 0
-            avg_size = total_size / total_files if total_files > 0 else 0
-            
-            # 2. Media type breakdown
-            cursor.execute("SELECT media_type, COUNT(*), SUM(file_size) FROM archive GROUP BY media_type ORDER BY SUM(file_size) DESC")
-            media_breakdown = cursor.fetchall()
-            
-            # 3. Top 5 chats
-            cursor.execute("SELECT chat_name, COUNT(*), SUM(file_size) FROM archive GROUP BY chat_name ORDER BY SUM(file_size) DESC LIMIT 5")
-            top_chats = cursor.fetchall()
-            
-            # 4. Top 5 largest files that exist on disk
-            cursor.execute("SELECT filename, file_size, chat_name, chat_id FROM archive ORDER BY file_size DESC")
-            candidates = cursor.fetchall()
+            raw_stats = get_archive_stats()
             largest_files = []
-            for fname, size, cname, cid in candidates:
+            for fname, size, cname, cid in raw_stats.get("largest_candidates", []):
                 if len(largest_files) >= 5:
                     break
                 path = find_file_on_disk(cid, cname, fname)
                 if path and os.path.exists(path):
                     largest_files.append((fname, size, cname, cid))
-            
-            conn.close()
+
             return {
-                "total_files": total_files,
-                "total_size": total_size,
-                "avg_size": avg_size,
-                "media_breakdown": media_breakdown,
-                "top_chats": top_chats,
+                "total_files": raw_stats.get("total_files", 0),
+                "total_size": raw_stats.get("total_size", 0),
+                "avg_size": raw_stats.get("avg_size", 0),
+                "media_breakdown": raw_stats.get("media_breakdown", []),
+                "top_chats": raw_stats.get("top_chats", []),
                 "largest_files": largest_files
             }
         except Exception as ex:
             logger.error(f"Error loading stats from database: {ex}")
-            try:
-                conn.close()
-            except Exception:
-                pass
             return {
                 "total_files": 0,
                 "total_size": 0,
@@ -1736,7 +1694,7 @@ async def main(page: ft.Page):
             }
 
     async def handle_stats_search(e=None):
-        """Searches the download archive database and updates the DataTable."""
+        """Searches the download archive database off the UI thread and updates the DataTable."""
         if not stats_search_input.current or not stats_results_table.current:
             return
             
@@ -1746,46 +1704,30 @@ async def main(page: ft.Page):
         if stats_status_text.current:
             stats_status_text.current.value = "Searching..."
             stats_status_text.current.color = "#3B82F6"
-            stats_status_text.current.update()
+            _safe_update(stats_status_text.current)
             
-        # Perform query
-        import sqlite3
-        if not os.path.exists(DB_PATH):
+        try:
+            if keyword:
+                rows = await asyncio.to_thread(search_archive, "text", keyword, 100)
+            else:
+                rows = await asyncio.to_thread(search_archive, "recent", None, 100)
+        except Exception as ex:
+            logger.error(f"Error executing search query: {ex}")
             rows = []
-        else:
-            conn = sqlite3.connect(DB_PATH)
-            cursor = conn.cursor()
-            try:
-                if keyword:
-                    cursor.execute(
-                        """SELECT filename, chat_name, file_size, downloaded_at, chat_id 
-                           FROM archive 
-                           WHERE filename LIKE ? OR caption LIKE ? OR chat_name LIKE ?
-                           ORDER BY downloaded_at DESC LIMIT 100""",
-                        (f"%{keyword}%", f"%{keyword}%", f"%{keyword}%")
-                    )
-                else:
-                    cursor.execute(
-                        """SELECT filename, chat_name, file_size, downloaded_at, chat_id 
-                           FROM archive 
-                           ORDER BY downloaded_at DESC LIMIT 100"""
-                    )
-                rows = cursor.fetchall()
-            except Exception as ex:
-                logger.error(f"Error executing search query: {ex}")
-                rows = []
-            finally:
-                conn.close()
                 
         # Build DataRows
         table_rows = []
         for r in rows:
-            filename, chat_name, size, downloaded_at, chat_id = r
+            filename = r.get("filename", "")
+            chat_name = r.get("chat_name", "")
+            size = r.get("file_size", 0)
+            downloaded_at = r.get("downloaded_at", "")
+            chat_id = r.get("chat_id", "")
             chat_lbl = chat_name if chat_name else f"ID: {chat_id}"
             
             def make_open_handler(cid=chat_id, cname=chat_name, fname=filename):
                 async def handler(e):
-                    path = find_file_on_disk(cid, cname, fname)
+                    path = await asyncio.to_thread(find_file_on_disk, cid, cname, fname)
                     if path and os.path.exists(path):
                         open_file_folder(path)
                         page.snack_bar = ft.SnackBar(ft.Text(f"Opening folder for: {fname}"))
@@ -1793,7 +1735,7 @@ async def main(page: ft.Page):
                     else:
                         page.snack_bar = ft.SnackBar(ft.Text("File no longer exists on disk.", color="red"))
                         page.snack_bar.open = True
-                    page.update()
+                    _safe_update(page)
                 return handler
 
             table_rows.append(
@@ -1811,7 +1753,7 @@ async def main(page: ft.Page):
                         ], spacing=5)
                     ),
                     ft.DataCell(ft.Text(chat_lbl, size=12)),
-                    ft.DataCell(ft.Text(format_size(size), size=12)),
+                    ft.DataCell(ft.Text(format_size(size, precision=1), size=12)),
                     ft.DataCell(ft.Text(downloaded_at if downloaded_at else "Unknown", size=12))
                 ])
             )
@@ -1826,7 +1768,8 @@ async def main(page: ft.Page):
                 ])
             ]
             
-        stats_results_table.current.rows = table_rows
+        if stats_results_table.current:
+            stats_results_table.current.rows = table_rows
         
         if stats_status_text.current:
             if not rows:
@@ -1838,14 +1781,34 @@ async def main(page: ft.Page):
                     count_lbl += " (showing top 100)"
                 stats_status_text.current.value = count_lbl
                 stats_status_text.current.color = "#10B981"
-            stats_status_text.current.update()
+            _safe_update(stats_status_text.current)
             
-        stats_results_table.current.update()
+        _safe_update(stats_results_table.current)
 
-    def build_stats_view():
+    async def _load_and_render_stats():
+        """Loads statistics and recent downloads off the event loop and refreshes the Stats tab."""
+        try:
+            stats = await asyncio.to_thread(load_statistics_data)
+            initial_rows = await asyncio.to_thread(search_archive, "recent", None, 20)
+            if nav_rail.selected_index == 3:
+                content_lv.controls = build_stats_view(stats, initial_rows)
+                _safe_update(page)
+        except Exception as ex:
+            logger.error(f"Error loading stats view asynchronously: {traceback.format_exc()}")
+
+    def build_stats_view(stats=None, initial_rows=None):
         logger.debug("Building build_stats_view controls...")
         
-        stats = load_statistics_data()
+        is_loading = stats is None
+        if stats is None:
+            stats = {
+                "total_files": 0,
+                "total_size": 0,
+                "avg_size": 0,
+                "media_breakdown": [],
+                "top_chats": [],
+                "largest_files": [],
+            }
         total_files = stats["total_files"]
         total_size = stats["total_size"]
         avg_size = stats["avg_size"]
@@ -1999,31 +1962,21 @@ async def main(page: ft.Page):
                 )
 
         # Initial search results (recent 20 downloads)
-        import sqlite3
-        initial_rows = []
-        if os.path.exists(DB_PATH):
-            conn = sqlite3.connect(DB_PATH)
-            cursor = conn.cursor()
-            try:
-                cursor.execute(
-                    """SELECT filename, chat_name, file_size, downloaded_at, chat_id 
-                       FROM archive 
-                       ORDER BY downloaded_at DESC LIMIT 20"""
-                )
-                initial_rows = cursor.fetchall()
-            except Exception as ex:
-                logger.error(f"Error querying initial search: {ex}")
-            finally:
-                conn.close()
+        if initial_rows is None:
+            initial_rows = []
                 
         table_rows = []
         for r in initial_rows:
-            filename, chat_name, size, downloaded_at, chat_id = r
+            filename = r.get("filename", "")
+            chat_name = r.get("chat_name", "")
+            size = r.get("file_size", 0)
+            downloaded_at = r.get("downloaded_at", "")
+            chat_id = r.get("chat_id", "")
             chat_lbl = chat_name if chat_name else f"ID: {chat_id}"
             
             def make_open_handler(cid=chat_id, cname=chat_name, fname=filename):
                 async def handler(e):
-                    path = find_file_on_disk(cid, cname, fname)
+                    path = await asyncio.to_thread(find_file_on_disk, cid, cname, fname)
                     if path and os.path.exists(path):
                         open_file_folder(path)
                         page.snack_bar = ft.SnackBar(ft.Text(f"Opening folder for: {fname}"))
@@ -2031,7 +1984,7 @@ async def main(page: ft.Page):
                     else:
                         page.snack_bar = ft.SnackBar(ft.Text("File no longer exists on disk.", color="red"))
                         page.snack_bar.open = True
-                    page.update()
+                    _safe_update(page)
                 return handler
 
             table_rows.append(
@@ -2049,15 +2002,16 @@ async def main(page: ft.Page):
                         ], spacing=5)
                     ),
                     ft.DataCell(ft.Text(chat_lbl, size=12)),
-                    ft.DataCell(ft.Text(format_size(size), size=12)),
+                    ft.DataCell(ft.Text(format_size(size, precision=1), size=12)),
                     ft.DataCell(ft.Text(downloaded_at if downloaded_at else "Unknown", size=12))
                 ])
             )
             
         if not table_rows:
+            empty_msg = "Loading archive statistics..." if is_loading else "No downloaded files found in archive."
             table_rows = [
                 ft.DataRow(cells=[
-                    ft.DataCell(ft.Text("No downloaded files found in archive.")),
+                    ft.DataCell(ft.Text(empty_msg)),
                     ft.DataCell(ft.Text("")),
                     ft.DataCell(ft.Text("")),
                     ft.DataCell(ft.Text(""))
@@ -2235,10 +2189,8 @@ async def main(page: ft.Page):
         try:
             speed_val = int(settings_speed_limit.current.value.strip())
             current_cfg["max_download_speed_kbps"] = speed_val
-            current_cfg["speed_limit_kb"] = speed_val
         except ValueError:
             current_cfg["max_download_speed_kbps"] = 0
-            current_cfg["speed_limit_kb"] = 0
             
         try:
             current_cfg["chunk_size_kb"] = int(settings_chunk_size.current.value.strip())
@@ -2280,6 +2232,10 @@ async def main(page: ft.Page):
             m_types.append("video")
         if settings_media_document.current.value:
             m_types.append("document")
+        if settings_media_audio.current.value:
+            m_types.append("audio")
+        if settings_media_voice.current.value:
+            m_types.append("voice")
         if settings_media_sticker.current.value:
             m_types.append("sticker")
         current_cfg["media_types"] = m_types
@@ -2290,7 +2246,7 @@ async def main(page: ft.Page):
         try:
             current_cfg["monitor_bot_session_gap_seconds"] = int(settings_monitor_session_gap.current.value.strip())
         except ValueError:
-            current_cfg["monitor_bot_session_gap_seconds"] = 15
+            current_cfg["monitor_bot_session_gap_seconds"] = 60
             
         current_cfg["enable_gallery"] = settings_gallery_enabled.current.value
         current_cfg["cloud_upload_enabled"] = settings_cloud_enabled.current.value
@@ -2308,115 +2264,6 @@ async def main(page: ft.Page):
             settings_status.current.value = "Error: Failed to write to config.json."
             settings_status.current.color = "red"
             
-        page.update()
-
-    async def handle_add_monitored_chat(e=None):
-        logger.debug("Starting add monitored chat...")
-        if not settings_add_monitored.current:
-            return
-        chat_input = settings_add_monitored.current.value.strip()
-        if not chat_input:
-            settings_monitored_status.current.value = "Error: Input cannot be empty."
-            settings_monitored_status.current.color = "red"
-            settings_monitored_status.current.update()
-            return
-            
-        settings_monitored_status.current.value = "Resolving chat entity..."
-        settings_monitored_status.current.color = "#F59E0B"
-        settings_monitored_status.current.update()
-        
-        try:
-            entity = await resolve_chat_entity(client, chat_input)
-            entity_id = entity.id
-            
-            # Resolve the title robustly
-            title = getattr(entity, 'title', None)
-            if not title:
-                first_name = getattr(entity, 'first_name', None)
-                last_name = getattr(entity, 'last_name', None)
-                if first_name:
-                    title = f"{first_name} {last_name}".strip() if last_name else first_name
-                else:
-                    title = getattr(entity, 'username', None)
-            if not title:
-                title = str(entity_id)
-                
-            # Append type label
-            from telethon.tl.types import Channel, Chat, User
-            label = "Chat"
-            if isinstance(entity, User):
-                label = "Bot" if entity.bot else "User"
-            elif isinstance(entity, Chat):
-                label = "Group"
-            elif isinstance(entity, Channel):
-                label = "Group" if getattr(entity, 'megagroup', False) else "Channel"
-                
-            title = f"{title} ({label})"
-            
-            identifier = getattr(entity, 'username', None)
-            if not identifier:
-                identifier = entity_id
-                
-            config_data = get_config()
-            monitored = config_data.get("monitored_chats", [])
-            
-            # Check for duplicates
-            is_dup = False
-            for c in monitored:
-                c_id = c.get('id') if isinstance(c, dict) else c
-                if str(c_id) == str(identifier):
-                    is_dup = True
-                    break
-                    
-            if is_dup:
-                settings_monitored_status.current.value = f"'{title}' is already in your monitor list."
-                settings_monitored_status.current.color = "#F59E0B"
-                settings_monitored_status.current.update()
-            else:
-                monitored.append({"id": identifier, "title": title})
-                config_data["monitored_chats"] = monitored
-                save_config(config_data)
-                
-                settings_monitored_status.current.value = f"Successfully added '{title}'!"
-                settings_monitored_status.current.color = "#10B981"
-                settings_monitored_status.current.update()
-                
-                # Clear add input field
-                settings_add_monitored.current.value = ""
-                
-                # Re-render settings view
-                content_lv.controls = build_settings_view()
-                page.update()
-                
-        except Exception as ex:
-            logger.error(f"Error resolving chat in settings: {ex}")
-            settings_monitored_status.current.value = f"Failed to resolve chat: {ex}"
-            settings_monitored_status.current.color = "red"
-            settings_monitored_status.current.update()
-
-    def handle_remove_monitored_chat(chat_id):
-        logger.debug(f"Removing monitored chat ID: {chat_id}")
-        config_data = get_config()
-        monitored = config_data.get("monitored_chats", [])
-        
-        # Remove matching ID/username
-        for val in list(monitored):
-            match = False
-            if isinstance(val, dict):
-                if str(val.get("id")) == str(chat_id):
-                    match = True
-            else:
-                if str(val) == str(chat_id):
-                    match = True
-            if match:
-                monitored.remove(val)
-                break
-                
-        config_data["monitored_chats"] = monitored
-        save_config(config_data)
-        
-        # Re-render settings view
-        content_lv.controls = build_settings_view()
         page.update()
 
     async def handle_logout(e=None):
@@ -2462,7 +2309,7 @@ async def main(page: ft.Page):
         
         # Read config
         config_data = get_config()
-        media_list = config_data.get("media_types", ["photo", "video", "document", "sticker"])
+        media_list = config_data.get("media_types", ["photo", "video", "document", "audio", "voice", "sticker"])
         allowed_exts_str = ", ".join(config_data.get("filter_allowed_extensions", []))
         
         return [
@@ -2553,8 +2400,10 @@ async def main(page: ft.Page):
                                 ft.Checkbox(ref=settings_media_photo, label="Photos", value="photo" in media_list),
                                 ft.Checkbox(ref=settings_media_video, label="Videos", value="video" in media_list),
                                 ft.Checkbox(ref=settings_media_document, label="Docs", value="document" in media_list),
+                                ft.Checkbox(ref=settings_media_audio, label="Audio", value="audio" in media_list),
+                                ft.Checkbox(ref=settings_media_voice, label="Voice", value="voice" in media_list),
                                 ft.Checkbox(ref=settings_media_sticker, label="Stickers", value="sticker" in media_list),
-                            ], spacing=15),
+                            ], spacing=12, run_spacing=4, wrap=True),
                             ft.TextField(ref=settings_min_size, label="Minimum File Size (MB)", value=str(config_data.get("filter_min_size_mb", "0")), border_color="#374151", height=38, content_padding=10),
                             ft.TextField(ref=settings_max_size, label="Maximum File Size (MB)", value=str(config_data.get("filter_max_size_mb", "0")), border_color="#374151", height=38, content_padding=10),
                             ft.TextField(ref=settings_allowed_extensions, label="Allowed Extensions (Comma separated)", value=allowed_exts_str, border_color="#374151", height=38, content_padding=10),
@@ -2589,7 +2438,7 @@ async def main(page: ft.Page):
                         content=ft.Column([
                             ft.Row([ft.Icon(ft.Icons.CLOUD_UPLOAD, color="#F59E0B"), ft.Text("Monitor & Cloud Storage", weight=ft.FontWeight.BOLD, size=15)]),
                             ft.Checkbox(ref=settings_monitor_session_grouping, label="Group Bot Session files", value=bool(config_data.get("monitor_bot_session_grouping", True))),
-                            ft.TextField(ref=settings_monitor_session_gap, label="Session Gap Seconds", value=str(config_data.get("monitor_bot_session_gap_seconds", "15")), border_color="#374151", height=38, content_padding=10),
+                            ft.TextField(ref=settings_monitor_session_gap, label="Session Gap Seconds", value=str(config_data.get("monitor_bot_session_gap_seconds", "60")), border_color="#374151", height=38, content_padding=10),
                             ft.Checkbox(ref=settings_gallery_enabled, label="Enable HTML Gallery Generator", value=bool(config_data.get("enable_gallery", False))),
                             ft.Row([
                                 ft.Checkbox(ref=settings_cloud_enabled, label="Auto Cloud Upload", value=bool(config_data.get("cloud_upload_enabled", False))),
@@ -2805,6 +2654,9 @@ async def main(page: ft.Page):
                 content_lv.controls = build_monitor_view()
             elif index == 3:
                 content_lv.controls = build_stats_view()
+                page.update()
+                page.run_task(_load_and_render_stats)
+                return
             elif index == 4:
                 content_lv.controls = build_settings_view()
             logger.debug("Assigned new content view to content_lv. Updating page...")

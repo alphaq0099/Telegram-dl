@@ -1,11 +1,15 @@
 import os
 import sys
-import sqlite3
 import asyncio
 import subprocess
 import questionary
-from utils.archive import DB_PATH
-from utils.download import get_config
+from utils.archive import (
+    DB_PATH,
+    search_archive,
+    get_distinct_chats,
+    get_archive_stats,
+)
+from utils.config import get_config
 import unicodedata
 
 def get_display_width(text):
@@ -176,51 +180,12 @@ async def handle_search_menu(custom_style):
             await asyncio.sleep(2)
 
 def search_db(mode, value):
-    """Helper to query the SQLite3 database."""
-    conn = sqlite3.connect(DB_PATH)
-    cursor = conn.cursor()
-    
-    query = """
-        SELECT chat_id, message_id, filename, file_size, downloaded_at, chat_name, caption, media_type 
-        FROM archive
-    """
-    params = []
-    
-    if mode == "text":
-        query += " WHERE filename LIKE ? OR caption LIKE ? ORDER BY downloaded_at DESC"
-        params = [f"%{value}%", f"%{value}%"]
-    elif mode == "chat":
-        query += " WHERE chat_name = ? ORDER BY downloaded_at DESC"
-        params = [value]
-    elif mode == "type":
-        query += " WHERE media_type = ? ORDER BY downloaded_at DESC"
-        params = [value]
-    elif mode == "recent":
-        query += " ORDER BY downloaded_at DESC LIMIT 50"
-        
+    """Helper to query the archive database via utils.archive."""
     try:
-        cursor.execute(query, params)
-        rows = cursor.fetchall()
-        # Convert to list of dicts
-        keys = ["chat_id", "message_id", "filename", "file_size", "downloaded_at", "chat_name", "caption", "media_type"]
-        return [dict(zip(keys, row)) for row in rows]
+        return search_archive(mode, value)
     except Exception as e:
         print(f"\n❌ Error querying database: {str(e)}")
         return []
-    finally:
-        conn.close()
-
-def get_distinct_chats():
-    """Returns list of distinct chat names from the DB."""
-    conn = sqlite3.connect(DB_PATH)
-    cursor = conn.cursor()
-    try:
-        cursor.execute("SELECT DISTINCT chat_name FROM archive WHERE chat_name IS NOT NULL AND chat_name != '' ORDER BY chat_name ASC")
-        return [r[0] for r in cursor.fetchall()]
-    except Exception:
-        return []
-    finally:
-        conn.close()
 
 async def display_search_results(results, custom_style):
     """Renders query results interactively and lets user open location or view metadata."""
@@ -306,31 +271,14 @@ async def view_statistics(custom_style):
         await asyncio.sleep(2)
         return
         
-    conn = sqlite3.connect(DB_PATH)
-    cursor = conn.cursor()
-    
     try:
-        # 1. Overall stats
-        cursor.execute("SELECT COUNT(*), SUM(file_size) FROM archive")
-        total_files, total_size = cursor.fetchone()
-        total_files = total_files or 0
-        total_size = total_size or 0
-        
-        # 2. Media type breakdown
-        cursor.execute("SELECT media_type, COUNT(*), SUM(file_size) FROM archive GROUP BY media_type ORDER BY SUM(file_size) DESC")
-        media_breakdown = cursor.fetchall()
-        
-        # 3. Top 5 chats
-        cursor.execute("SELECT chat_name, COUNT(*), SUM(file_size) FROM archive GROUP BY chat_name ORDER BY SUM(file_size) DESC LIMIT 5")
-        top_chats = cursor.fetchall()
-        
-        # 4. Top 5 largest files
-        cursor.execute("SELECT filename, file_size, chat_name FROM archive ORDER BY file_size DESC LIMIT 5")
-        largest_files = cursor.fetchall()
-        
-        conn.close()
+        stats = get_archive_stats()
+        total_files = stats["total_files"]
+        total_size = stats["total_size"]
+        media_breakdown = stats["media_breakdown"]
+        top_chats = stats["top_chats"]
+        largest_files = stats["largest_candidates"][:5]
     except Exception as e:
-        conn.close()
         print(f"\n❌ \033[1;31mError retrieving statistics: {str(e)}\033[0m")
         await asyncio.sleep(2.5)
         return
@@ -370,7 +318,7 @@ async def view_statistics(custom_style):
     
     # 7. Top 5 Largest Files
     print("🐘  \033[1;36mLargest Files Downloaded:\033[0m")
-    for filepath, size_bytes, chat in largest_files:
+    for filepath, size_bytes, chat, _chat_id in largest_files:
         filename = os.path.basename(filepath)
         chat_lbl = f" [{chat}]" if chat else ""
         print(f"    - {ljust_display(filename[:35], 35)} : \033[1;33m{format_size(size_bytes or 0)}\033[0m{chat_lbl}")

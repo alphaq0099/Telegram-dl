@@ -10,6 +10,11 @@ if sys.platform == 'win32':
     except Exception:
         pass
 
+try:
+    from utils.config import APP_VERSION
+except Exception:
+    APP_VERSION = "3.9.0"
+
 def build_gui_executable():
     """Packages the Flet Telegram Downloader GUI into a standalone Windows executable without a console window."""
     current_dir = os.path.dirname(os.path.abspath(__file__))
@@ -19,7 +24,7 @@ def build_gui_executable():
         print(f"Error: GUI script not found at {gui_script}")
         sys.exit(1)
 
-    print("Building standalone Telegram Downloader Desktop GUI (v3.9.0)...")
+    print(f"Building standalone Telegram Downloader Desktop GUI (v{APP_VERSION})...")
     print("Windowed mode: Active (no debug console will appear)")
 
     icon_path = os.path.join(current_dir, "assets", "icon.ico")
@@ -34,8 +39,8 @@ def build_gui_executable():
         gui_script,
         "--name", "Telegram-DL-GUI",
         "--product-name", "Telegram Downloader",
-        "--product-version", "3.9.0",
-        "--file-version", "3.9.0.0",
+        "--product-version", APP_VERSION,
+        "--file-version", f"{APP_VERSION}.0",
         "--file-description", "Telegram Downloader & Media Manager Desktop",
         "-y"
     ]

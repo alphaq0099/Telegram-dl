@@ -1,12 +1,30 @@
+import html
 import os
 
-def build_gallery_html(chat_title, data):
+
+def _normalize_tg_chat_id(chat_id):
+    """Returns numeric Telegram c/ link chat ID (without -100 prefix), or None if invalid."""
+    if chat_id is None:
+        return None
+    raw = str(chat_id).strip()
+    if not raw:
+        return None
+    if raw.startswith("-100"):
+        raw = raw[4:]
+    elif raw.startswith("-"):
+        raw = raw[1:]
+    return raw if raw.isdigit() else None
+
+
+def build_gallery_html(chat_title, data, chat_id=None):
     """
     Generates a highly-stylized, responsive HTML gallery based on the downloaded media.
     Separated from utils/download.py to keep the main logic clean.
     """
     # Sort data by message_id descending (newest first)
     sorted_data = sorted(data, key=lambda x: x.get("message_id", 0), reverse=True)
+    safe_chat_title = html.escape(str(chat_title or ""), quote=True)
+    tg_numeric_id = _normalize_tg_chat_id(chat_id)
     
     # Calculate stats
     total_files = len(sorted_data)
@@ -23,7 +41,7 @@ def build_gallery_html(chat_title, data):
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>{chat_title} - Media Gallery</title>
+    <title>{safe_chat_title} - Media Gallery</title>
     <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;600;800&display=swap" rel="stylesheet">
     <style>
         :root {{
@@ -348,7 +366,7 @@ def build_gallery_html(chat_title, data):
 <body>
 
     <div class="header">
-        <h1>{chat_title}</h1>
+        <h1>{safe_chat_title}</h1>
         <p>Telegram Media Archive Gallery</p>
     </div>
     
@@ -384,7 +402,7 @@ def build_gallery_html(chat_title, data):
         <div class="filter-topic" id="topic-filter-container">
             <select id="topic-select" onchange="filterGallery()" style="padding: 0.6rem 1.2rem; border: 1px solid var(--card-border); border-radius: 20px; background: rgba(255, 255, 255, 0.02); color: var(--text-color); font-family: inherit; font-size: 0.9rem; outline: none; transition: all 0.3s ease;">
                 <option value="all">All Topics</option>
-                {"".join(f'<option value="{t}">{t}</option>' for t in topics)}
+                {"".join(f'<option value="{html.escape(str(t), quote=True)}">{html.escape(str(t), quote=True)}</option>' for t in topics)}
             </select>
         </div>
         ''' if topics else "")}
@@ -403,23 +421,30 @@ def build_gallery_html(chat_title, data):
     
     # Populate items
     for item in sorted_data:
-        mtype = item.get("media_type", "document")
-        filename = item.get("filename", "")
-        local_path = filename
-        
-        date_str = item.get("date", "")
-        caption = item.get("caption", "")
+        mtype = str(item.get("media_type") or "document")
+        safe_mtype = html.escape(mtype, quote=True)
+        filename = str(item.get("filename") or "")
+        safe_filename = html.escape(filename, quote=True)
+        safe_filename_lower = html.escape(filename.lower(), quote=True)
+        safe_filename_short = html.escape(filename[:40], quote=True)
+        local_path = safe_filename
+
+        date_str = str(item.get("date") or "")
+        safe_date = html.escape(date_str, quote=True)
+        caption = str(item.get("caption") or "")
+        safe_caption_lower = html.escape(caption.lower(), quote=True)
         file_size = item.get("file_size", 0)
         file_size_mb = f"{file_size / (1024 * 1024):.2f} MB" if file_size > 0 else "Unknown"
         message_id = item.get("message_id", 0)
-        topic_name = item.get("topic_name", "")
-        
+        topic_name = str(item.get("topic_name") or "")
+        safe_topic_name = html.escape(topic_name, quote=True)
+
         # Preview rendering
         preview_html = ""
         action_btn_html = f'<a href="{local_path}" target="_blank" class="btn btn-primary">Open File</a>'
-        
+
         if mtype == "photo":
-            preview_html = f'<img src="{local_path}" alt="{filename}" onclick="openLightbox(this.src)" style="cursor: pointer;">'
+            preview_html = f'<img src="{local_path}" alt="{safe_filename}" onclick="openLightbox(this.src)" style="cursor: pointer;">'
         elif mtype == "video":
             preview_html = f'<video src="{local_path}" controls preload="metadata"></video>'
         elif mtype in ("audio", "voice"):
@@ -432,31 +457,36 @@ def build_gallery_html(chat_title, data):
                 doc_icon = "📕"
             elif filename.lower().endswith((".doc", ".docx", ".txt", ".odt")):
                 doc_icon = "📝"
-            
+
             preview_html = f"""<div class="document-preview">
                 <span class="document-icon">{doc_icon}</span>
-                <span style="font-size: 0.9rem; text-align: center; padding: 0 1rem; color: var(--text-muted);">{filename[:40]}</span>
+                <span style="font-size: 0.9rem; text-align: center; padding: 0 1rem; color: var(--text-muted);">{safe_filename_short}</span>
             </div>"""
 
-        # Format caption to escape HTML tags
-        safe_caption = caption.replace("<", "&lt;").replace(">", "&gt;").replace("\n", "<br>")
-        
+        # Format caption: escape HTML first, then convert newlines to <br>
+        safe_caption = html.escape(caption, quote=True).replace("\n", "<br>")
+
+        tg_link_html = ""
+        if tg_numeric_id is not None and str(message_id).isdigit():
+            tg_url = f"https://t.me/c/{tg_numeric_id}/{message_id}"
+            tg_link_html = f'<a href="{html.escape(tg_url, quote=True)}" target="_blank" class="btn" style="border: 1px solid var(--card-border); color: var(--text-muted);">View in TG</a>'
+
         html_content += f"""
-        <div class="media-card" data-type="{mtype}" data-filename="{filename.lower()}" data-caption="{caption.lower()}" data-date="{date_str}" data-topic="{topic_name}">
+        <div class="media-card" data-type="{safe_mtype}" data-filename="{safe_filename_lower}" data-caption="{safe_caption_lower}" data-date="{safe_date}" data-topic="{safe_topic_name}">
             <div class="media-preview">
                 {preview_html}
             </div>
             <div class="media-info">
                 <div class="media-meta">
-                    <span>📅 {date_str}</span>
+                    <span>📅 {safe_date}</span>
                     <span>💾 {file_size_mb}</span>
                 </div>
-                {f'<div class="media-topic" style="font-size: 0.85rem; color: var(--primary-color); font-weight: 600; margin-top: 0.2rem;">🏷️ {topic_name}</div>' if topic_name else ''}
+                {f'<div class="media-topic" style="font-size: 0.85rem; color: var(--primary-color); font-weight: 600; margin-top: 0.2rem;">🏷️ {safe_topic_name}</div>' if topic_name else ''}
                 {f'<div class="media-caption">{safe_caption}</div>' if caption else ''}
-                <div class="media-filename">{filename}</div>
+                <div class="media-filename">{safe_filename}</div>
                 <div class="media-actions">
                     {action_btn_html}
-                    <a href="https://t.me/c/{chat_title.replace(" ", "_")}/{message_id}" target="_blank" class="btn" style="border: 1px solid var(--card-border); color: var(--text-muted);">View in TG</a>
+                    {tg_link_html}
                 </div>
             </div>
         </div>

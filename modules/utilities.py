@@ -1,5 +1,4 @@
 import os
-import sys
 import json
 import asyncio
 import shutil
@@ -7,25 +6,13 @@ import re
 import gzip
 import subprocess
 import zipfile
-import sqlite3
-from datetime import datetime
 import questionary
-from tqdm import tqdm
-from utils.download import get_config
-from utils.parser import resolve_chat_entity, parse_telegram_link
-from utils.archive import DB_PATH
+from utils.config import get_config, update_config
+from utils.parser import parse_telegram_link
+from utils.archive import get_archived_in_range
 from modules.duplicates import run_duplicate_checker
 
 from utils.auth import PROJECT_ROOT
-
-def update_config(new_config):
-    """Saves changes back to config.json."""
-    config_path = os.path.join(PROJECT_ROOT, 'config.json')
-    try:
-        with open(config_path, 'w', encoding='utf-8') as f:
-            json.dump(new_config, f, indent=2)
-    except Exception as e:
-        print(f"\033[1;31m[ERROR] Failed to save configuration: {str(e)}\033[0m", file=sys.stderr)
 
 def is_ffmpeg_available():
     """Checks if ffmpeg is available in the system PATH."""
@@ -237,15 +224,10 @@ async def run_sticker_converter_interactive(config, custom_style):
     try:
         from PIL import Image
     except ImportError:
-        print("\n⏳ \033[1;36mPillow library is required for WebP conversion. Installing it now...\033[0m")
-        try:
-            subprocess.run([sys.executable, "-m", "pip", "install", "Pillow"], check=True)
-            from PIL import Image
-            print("✅ \033[1;32mPillow successfully installed!\033[0m")
-        except Exception as e:
-            print(f"❌ \033[1;31mFailed to install Pillow: {str(e)}. WebP conversion is unavailable.\033[0m")
-            await asyncio.sleep(3)
-            return
+        print("\n❌ \033[1;31mPillow library is required for WebP conversion.\033[0m")
+        print("Please install it manually with: \033[1;36mpip install Pillow\033[0m")
+        await asyncio.sleep(3)
+        return
 
     chat_folder = await select_chat_folder(config, custom_style)
     if not chat_folder:
@@ -409,8 +391,8 @@ async def run_batch_renamer(config, custom_style):
             if old_path == new_path:
                 break
             if "Sequential" in style:
-                # Increment index
-                pass
+                new_name = f"{prefix}_{col_idx:04d}{ext}"
+                col_idx += 1
             elif "Clean" in style:
                 new_name = f"{cleaned_base}_{col_idx}{ext}"
                 col_idx += 1
@@ -440,19 +422,8 @@ async def run_batch_renamer(config, custom_style):
 
 def get_archived_files_in_range(chat_id: str, start_msg_id: int, end_msg_id: int):
     """Returns a list of filenames of archived files in a specific range for a chat."""
-    if not os.path.exists(DB_PATH):
-        return []
     try:
-        conn = sqlite3.connect(DB_PATH)
-        cursor = conn.cursor()
-        # Try both string and integer matching for chat_id
-        cursor.execute(
-            "SELECT message_id, filename FROM archive WHERE (chat_id = ? OR chat_id = ?) AND message_id >= ? AND message_id <= ?",
-            (str(chat_id), str(int(chat_id)) if chat_id.replace('-','').isdigit() else str(chat_id), start_msg_id, end_msg_id)
-        )
-        rows = cursor.fetchall()
-        conn.close()
-        return [{"message_id": r[0], "filename": r[1]} for r in rows]
+        return get_archived_in_range(chat_id, start_msg_id, end_msg_id)
     except Exception:
         return []
 
