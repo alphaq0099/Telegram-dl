@@ -13,7 +13,7 @@ def _isolate_config(monkeypatch, tmp_path: Path) -> Path:
 
 
 def test_config_version_and_alias():
-    assert config_mod.APP_VERSION == "3.9.0"
+    assert config_mod.APP_VERSION == "3.10.0"
     assert config_mod.update_config is config_mod.save_config
     assert config_mod.DEFAULT_CONFIG["monitor_bot_session_gap_seconds"] == 60
 

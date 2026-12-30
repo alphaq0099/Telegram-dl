@@ -1,138 +1,166 @@
-# Telegram Downloader V3.9.0 (CLI & Desktop GUI) 🚀
+<div align="center">
 
-An advanced, high-performance, asynchronous userbot-style Telegram media downloader built in Python using the **Telethon** MTProto library and **Flet** GUI framework. 
+# Telegram Downloader (`v3.10.0`)
 
-This downloader provides both a modern, keyboard-navigable terminal interface (TUI) and a sleek, modern desktop graphical user interface (GUI) to retrieve photos, videos, documents, audios, voice notes, and stickers from public and private groups, channels, chats, and bots.
+**High-performance asynchronous Telegram media downloader & manager — CLI TUI and native Windows Desktop GUI**
 
----
+[![Version](https://img.shields.io/badge/version-3.10.0-0088cc?style=flat-square)](https://github.com/Alex-0099/Telegram-dl/releases/latest)
+[![Python](https://img.shields.io/badge/python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)](https://www.python.org/)
+[![GUI](https://img.shields.io/badge/GUI-Flet-EC4899?style=flat-square)](https://flet.dev/)
+[![Library](https://img.shields.io/badge/MTProto-Telethon-26A5E4?style=flat-square&logo=telegram&logoColor=white)](https://docs.telethon.dev/)
+[![License](https://img.shields.io/badge/license-MIT-10B981?style=flat-square)](LICENSE)
 
-## 🌟 V3.9.0 Key Features
+Download photos, videos, documents, audio, voice notes, and stickers from public & private chats, channels, groups, forum topics, and bots — with resumable chunk downloads, live monitoring, scheduled queues, cloud sync, offline search, and HTML galleries.
 
-* **Modern Desktop GUI (Flet)**: A complete, dark-themed native desktop interface featuring 5 distinct tabs: Downloader (single, range, full chat), Scheduled Queue Manager, Live Monitor Daemon, Offline History & Statistics Search, and comprehensive Settings Configurator.
-* **Portable & Zero-Setup Executable**: Compiles into a single standalone `.exe`. If no configuration is present, it dynamically prompts for Telegram API credentials and saves them to a self-healing `config.json` next to the executable. Path-persistence logic keeps your logins, database, and settings intact across directories.
-* **Bypasses Save Restrictions**: Naturally bypasses Telegram's client-side copy/forwarding restrictions (e.g., *"Restrict saving content"* in private groups/channels) by directly requesting raw MTProto file chunks.
-* **Resumable Chunk Downloads**: Tracks `.part` temporary downloads on disk. If interrupted, it automatically truncates and resumes from the nearest **4KB boundary** (Telegram requirement). Uses maximum **512KB chunk sizes** to minimize network request latency, boosting download speeds by up to 4x.
-* **Scheduled Queue Manager**: 
-  * Add links, chats, and ranges to a pending download queue to execute later.
-  * Schedule downloads for a specific time and continue using the CLI. The background task keeps track of the schedule.
-  * Displays a real-time countdown timer `Scheduled Queue Manager (⌛ hh:mm:ss)` on the main TUI menu.
-  * Gracefully aborts active prompts and takes over the console to run progress bars cleanly once the timer fires.
-* **Live Monitor Daemon**: Automatically watches specified chats in the background. Features **Bot Session Grouping** with custom inactivity gaps, grouping files sent by request bots into separate time-clustered subfolders (e.g. `Session_2026-07-09_12-30-00/`).
-* **Sleek Web Gallery Generator**: Automatically compiles downloaded files into responsive, glassmorphic HTML galleries (`gallery.html`) containing search filtering, topic/chat views, audio players, video players, and image lightbox overlays.
-* **Advanced Media Utilities**:
-  * **Video Compressor**: Compresses videos to a target file size in MB using 2-pass FFmpeg encoding.
-  * **Video to GIF**: Converts videos to highly-optimized web-friendly GIFs.
-  * **Audio Volumizer**: Adjusts volume and applies dynamic range leveling to audio files.
-  * **Audio Extractor**: Converts videos to high-quality MP3s via `ffmpeg` (optionally automated post-download).
-  * **Sticker Converter**: Renders WebP stickers to PNG, and decompresses `.tgs` animated stickers to Lottie JSON.
-  * **Batch Rename**: Clean names, prefix indexation, and random alphanumeric masks.
-  * **Folder Organizer**: Sorts downloaded folders into categorized directories (Images, Videos, Docs, Audio, Archives).
-  * **7-Zip password archiving**: Creates secure, AES-256 encrypted `.7z` or `.zip` archives.
-  * **Duplicate Media Checker**: Scans download directories for identical files using a fast, collision-free signature hashing algorithm (combining file size with header and footer bytes) to find and remove duplicates interactively.
-* **Cloud Sync & Telegram Mirroring**:
-  * **Rclone Integration**: Asynchronously moves/copies downloaded files to Google Drive, Mega, OneDrive, etc., in the background (with optional local cleanup).
-  * **Telegram Mirror**: Re-uploads downloaded files in real-time to another private channel or group.
-* **Offline Search & History Dashboard**: 
-  * Queries your download history by keywords, chats, or media types.
-  * Integrates with the system file explorer to highlight files directly in **Windows Explorer**, **macOS Finder**, or **Linux File Manager**.
-  * **Statistics Panel**: Visual bar charts showing media breakdown, top 5 chats by storage, and largest files, utilizing double-column alignment for wide CJK characters and emojis.
-* **Global Bandwidth Throttling**: Configure a maximum download speed limit (using Token Bucket rate limiting) across all active concurrent threads.
+[Releases](https://github.com/Alex-0099/Telegram-dl/releases/latest) • [Features](#-features) • [Quick Start](#-quick-start) • [Architecture](#-project-structure) • [Testing & CI](#-testing--quality-checks)
+
+</div>
 
 ---
 
-## 📁 File Structure
+## ✨ What's New in `v3.10.0`
+
+A comprehensive **4-wave architectural hardening** release focused on reliability, data integrity, concurrency safety, security, and maintainability:
+
+- **Fixed Full-Chat Worker Drain:** `download_full()` now drains all queued and in-flight downloads cleanly on normal completion instead of cancelling workers prematurely.
+- **Fixed Concurrency Semaphore Bug:** Replaced the broken `_value`-based semaphore recreation check so `max_concurrent_downloads` is strictly enforced across parallel downloads.
+- **Fixed Private Channel Link Parser:** Corrected regex backtracking in `utils/parser.py` so `https://t.me/c/<id>` links without a message ID resolve to `-100<id>` instead of username `'c'`.
+- **Fixed Duplicate Checker & Sequential Renamer:** Duplicate deletion now removes only the exact `(chat_id, message_id)` record (never sibling chats sharing a filename), handles chat names containing commas cleanly via Python grouping, and fixes an infinite collision loop in sequential batch renaming.
+- **Single Config & SQLite Ownership:** Centralized atomic, thread-safe config handling in `utils/config.py` and routed all SQLite access through `utils/archive.py` (WAL mode, context managers, cached one-time initialization).
+- **Gallery XSS Hardening:** Escaped all HTML text and attribute values in generated `gallery.html` files and only emits `t.me/c/` links when a valid numeric chat ID is available.
+- **Desktop GUI Lifecycle Hardening:**
+  - Added **Audio** and **Voice** checkboxes in Settings so saving never clears those media types.
+  - Offloaded statistics, archive search, and disk scans to background threads (`asyncio.to_thread`) to keep the UI responsive.
+  - Added safe updates for unmounted tab controls and graceful task cancellation + client disconnect on window close.
+  - Removed dead/unwired Settings handlers and duplicate utility code.
+- **Automated Tests & CI Ratchet:** Added `pytest` + `hypothesis` property tests, `scripts/check_invariants.py`, and `.github/workflows/ci.yml`.
+
+---
+
+## 🌟 Features
+
+| Area | Capabilities |
+| --- | --- |
+| **Download Modes** | Single message link, inclusive message range (with forum topic filtering), and full chat history scan |
+| **Desktop GUI (Flet)** | 5 dark-themed tabs: **Downloader**, **Scheduler**, **Live Monitor**, **History & Stats**, and **Settings** — packaged as a console-free Windows `.exe` |
+| **Terminal UI (TUI)** | Keyboard-navigable menu (`questionary`) with live countdown ticker, colorized progress bars, and `telegram-dl.bat` launcher |
+| **Reliability & Speed** | Resumable `.part` downloads (4KB-aligned), configurable chunk size (up to 512KB), `FloodWait` auto-sleep, token-bucket speed limiter |
+| **Live Monitor Daemon** | Real-time auto-downloads for watched channels/groups/bots with **Bot Session Grouping** and optional daily/monthly folders |
+| **Scheduled Queue** | Persistent download queue (`queue.json`) with 24h scheduling and live countdown |
+| **Web Galleries** | Responsive HTML galleries (`gallery.html`) with search, media/topic filters, audio/video players, and image lightbox |
+| **Media Utilities** | 2-pass video compressor, video-to-GIF, audio volumizer/normalizer, MP3 extraction, WebP/TGS sticker conversion, batch renamer, folder organizer, AES-256 `.7z`/`.zip` archiving, and fast-hash duplicate finder |
+| **Cloud & Mirroring** | Background **Rclone** copy/move uploads (optional local cleanup) and real-time **Telegram Mirror** forwarding |
+| **Offline Search & Stats** | Search archived history by keyword, chat, or type; open files directly in OS file explorer; storage distribution & top chats dashboard |
+
+---
+
+## 📁 Project Structure
 
 ```text
 telegram-dl/
-├── .env                  # API Credentials (created by copying .env.example)
-├── .env.example          # Template for credentials
-├── .gitignore            # Git exclusion rules
-├── config.json           # Interactive configuration parameters (auto-generated)
-├── requirements.txt      # Python libraries list
-├── telegram-dl.py        # Main TUI & Menu loop driver
-├── telegram-dl.bat       # Global launch batch script for Windows PATH
-├── build.py              # PyInstaller executable builder
+├── .github/workflows/ci.yml     # Automated syntax, invariant, lint, and test CI
+├── assets/icon.ico              # Custom Win32 DIB application icon (16×16–256×256)
+├── scripts/check_invariants.py  # Architecture ratchet (SQLite, config, version checks)
+├── tests/                       # pytest & hypothesis unit, async, and property tests
 ├── modules/
-│   ├── single.py         # Single file downloader module
-│   ├── range.py          # Message range downloader module (with server-side topic filter)
-│   ├── full.py           # Full chat history downloader module
-│   ├── daemon.py         # Live Monitor Daemon (with bot session clustering)
-│   ├── search.py         # Offline search TUI panel
-│   ├── cloud.py          # Rclone upload and mirroring setup panel
-│   └── utilities.py      # Media extraction, renaming, and compression panel
-└── utils/
-    ├── archive.py        # SQLite3 download history database manager
-    ├── auth.py           # MTProto authentication handler
-    ├── parser.py         # Telegram link & ID parsing utilities
-    ├── gallery_template.py # Separation of HTML/CSS/JS gallery code
-    └── download.py       # Core downloader, semaphores, and path resolver
+│   ├── single.py                # Single message downloader
+│   ├── range.py                 # Range & forum topic downloader
+│   ├── full.py                  # Concurrent full-chat history downloader
+│   ├── daemon.py                # Live monitor daemon & bot session grouping
+│   ├── queue_manager.py         # Persistent queue & scheduled runner
+│   ├── duplicates.py            # Fast-hash & SQLite duplicate scanner/cleaner
+│   ├── search.py                # Offline archive search & statistics TUI
+│   ├── cloud.py                 # Rclone cloud backup & Telegram mirroring
+│   └── utilities.py             # FFmpeg converters, renamer, organizer, archiver
+├── utils/
+│   ├── config.py                # Single source of truth for version & atomic config
+│   ├── archive.py               # Sole SQLite owner (WAL mode, queries, stats)
+│   ├── auth.py                  # MTProto client & session authentication
+│   ├── download.py              # Core downloader, semaphore, rate limiter, metadata
+│   ├── gallery_template.py      # XSS-escaped HTML/CSS/JS gallery generator
+│   ├── parser.py                # Telegram link & chat identifier parser
+│   └── telegram_helpers.py      # Shared format_size, chat title & entity label helpers
+├── telegram-dl-gui.py           # Flet Desktop GUI entry point
+├── telegram-dl.py               # CLI / TUI entry point
+├── telegram-dl.bat              # Windows global launcher helper
+├── build_gui.py                 # Standalone GUI executable builder (Flet + PyInstaller)
+├── build.py                     # Standalone CLI executable builder (PyInstaller)
+├── requirements.txt             # Runtime dependencies
+├── requirements-dev.txt         # Test, property-testing & lint dependencies
+└── .env.example                 # Environment variable template
 ```
 
 ---
 
-## ⚙️ Prerequisites & Setup
+## ⚡ Quick Start
 
-Choose one of the following methods to run the downloader:
+### Option A — Standalone Windows Executable (Recommended)
 
-### Option A: Standalone Executable (Zero Setup - Recommended)
-1. Go to the **Releases** tab on the right side of this repository page.
-2. Download the precompiled **`telegram-dl.exe`** binary.
-3. Place the `.exe` in a clean folder and run it.
-4. The program will guide you to set up your API ID, Hash, and phone login interactively! Your keys will be saved locally in `config.json` so you only have to enter them once.
+1. Download **`Telegram-DL-GUI.exe`** from the [latest GitHub Release](https://github.com/Alex-0099/Telegram-dl/releases/latest).
+2. Place it in its own folder and run it (no console window, zero setup).
+3. Enter your Telegram **API ID**, **API Hash**, and phone number when prompted. Credentials and settings are stored locally in `config.json` and `telegram_dl_session.session`.
 
----
+### Option B — Run from Source
 
-### Option B: Run from Source Code (Python Setup)
+1. **Get Telegram API credentials** from [my.telegram.org](https://my.telegram.org) → *API development tools*.
+2. **Create `.env`** from `.env.example`:
+   ```ini
+   TELEGRAM_API_ID=your_api_id
+   TELEGRAM_API_HASH=your_api_hash
+   TELEGRAM_PHONE=+1234567890
+   ```
+3. **Install dependencies** (Python 3.10+):
+   ```bash
+   pip install -r requirements.txt
+   ```
+   > [!NOTE]
+   > Optional external tools: **FFmpeg** (audio extraction, compression, GIF, loudnorm), **7-Zip** (`7z`, AES-256 encrypted archives), and **Rclone** (cloud backups).
 
-#### 1. Retrieve Telegram API Credentials
-1. Log in to [my.telegram.org](https://my.telegram.org) using your Telegram phone number.
-2. Go to **API development tools**.
-3. Create a new application (e.g. Title: `Media Downloader CLI`, Short name: `mymediadl`, Platform: `Desktop`).
-4. Note down your `api_id` and `api_hash`.
+4. **Launch GUI or CLI:**
+   ```bash
+   # Desktop GUI
+   python telegram-dl-gui.py
 
-#### 2. Configure Environment Secrets
-Duplicate the `.env.example` file, rename it to `.env`, and fill in your credentials:
-```ini
-TELEGRAM_API_ID=your_api_id
-TELEGRAM_API_HASH=your_api_hash
-TELEGRAM_PHONE=your_phone_number_with_country_code # e.g. +1234567890
-```
+   # Interactive CLI / TUI
+   python telegram-dl.py
+   ```
+   On Windows, add this folder to your `PATH` to run `telegram-dl` from anywhere via `telegram-dl.bat`.
 
-#### 3. Install Dependencies
-Make sure you have Python 3.8+ installed. Run:
+### Building Standalone Executables
+
 ```bash
-pip install -r requirements.txt
-```
-> [!NOTE]
-> System dependencies: `ffmpeg` is required for audio extraction, `7-Zip` (`7z`) is required for password-protected archiving, and `rclone` is required for cloud upload backups.
+# Desktop GUI (outputs dist/Telegram-DL-GUI.exe)
+python build_gui.py
 
----
-
-## 🚀 Running the Downloader
-
-### 1. If using the Python Source:
-Run the main script to launch the interactive TUI:
-```bash
-python telegram-dl.py
-```
-
-### 2. If running globally from anywhere (Windows Batch):
-If running the Python script, we have provided a batch file `telegram-dl.bat`. Add the directory containing `telegram-dl.bat` to your System `PATH` environment variable, and you can run:
-```cmd
-telegram-dl
-```
-from any folder on your computer!
-
-### 3. How to compile the Executable yourself:
-If you want to package the code into a single `.exe` file yourself:
-```bash
+# CLI executable (outputs dist/telegram-dl.exe)
 python build.py
 ```
-This script will automatically install PyInstaller, compile the source files with size optimizations, and output a standalone binary to the `dist/` directory, cleaning up all intermediate build folders afterward.
+
+---
+
+## 🧪 Testing & Quality Checks
+
+Install development dependencies and run the suite:
+
+```bash
+pip install -r requirements-dev.txt
+python scripts/check_invariants.py
+pytest -q
+```
+
+> [!TIP]
+> On Windows with Python 3.13, if `pytest-asyncio` stalls during collection, run sync + hypothesis tests with `pytest -q -p no:asyncio` and execute the async tests directly via `asyncio.run(...)`.
 
 ---
 
 ## ⚠️ Notes & Security Best Practices
 
-* **Rate Limits**: If you run a **Full Download** on large channels with thousands of items, Telegram may trigger a `FloodWait`. The script will automatically sleep and resume, but it is best to respect rate limits or cap the download speed in the Config menu.
- 
+- **Never commit secrets:** Keep `.env`, `config.json`, `archive.db`, `queue.json`, and `*.session` files out of version control (all ignored by `.gitignore`).
+- **Rate limits:** Large full-chat downloads may trigger Telegram `FloodWait`. The downloader automatically sleeps and resumes; consider setting a speed cap or moderate concurrency in Settings.
+- **Resuming downloads:** Interrupted files stay as `.part` files and resume automatically from the nearest 4KB boundary on the next run.
+
+---
+
+## 📄 License
+
+Released under the [MIT License](LICENSE).

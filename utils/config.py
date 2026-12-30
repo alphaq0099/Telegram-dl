@@ -5,7 +5,7 @@ import threading
 
 from utils.auth import PROJECT_ROOT
 
-APP_VERSION = "3.9.0"
+APP_VERSION = "3.10.0"
 
 DEFAULT_CONFIG = {
     "download_dir": "./downloads",

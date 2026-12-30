@@ -13,7 +13,7 @@ if sys.platform == 'win32':
 try:
     from utils.config import APP_VERSION
 except Exception:
-    APP_VERSION = "3.9.0"
+    APP_VERSION = "3.10.0"
 
 def build_gui_executable():
     """Packages the Flet Telegram Downloader GUI into a standalone Windows executable without a console window."""
