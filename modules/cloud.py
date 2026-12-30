@@ -1,22 +1,22 @@
 import os
 import sys
-import json
 import shutil
 import asyncio
 import subprocess
 import questionary
-from utils.download import get_config
+from utils.config import get_config, update_config
 
-from utils.auth import PROJECT_ROOT
+_background_tasks = set()
 
-def update_config(new_config):
-    """Saves changes back to config.json."""
-    config_path = os.path.join(PROJECT_ROOT, 'config.json')
-    try:
-        with open(config_path, 'w', encoding='utf-8') as f:
-            json.dump(new_config, f, indent=2)
-    except Exception as e:
-        print(f"\033[1;31m[ERROR] Failed to save configuration: {str(e)}\033[0m", file=sys.stderr)
+
+def _on_background_task_done(task: asyncio.Task) -> None:
+    """Removes completed background task from tracking set and logs errors."""
+    _background_tasks.discard(task)
+    if task.cancelled():
+        return
+    exc = task.exception()
+    if exc is not None:
+        print(f"\033[1;31m[ERROR] Background backup task failed: {exc}\033[0m", file=sys.stderr)
 
 def is_rclone_available():
     """Checks if rclone is available in system PATH."""
@@ -161,11 +161,12 @@ async def process_post_download_backups(client, file_path, chat_name, caption=""
                 except ValueError:
                     target_entity = target
                     
-                # Mirror in background
-                asyncio.create_task(client.send_file(target_entity, file_path, caption=caption or ""))
+                # Mirror in background and track task lifecycle
+                task = asyncio.create_task(client.send_file(target_entity, file_path, caption=caption or ""))
+                _background_tasks.add(task)
+                task.add_done_callback(_on_background_task_done)
             except Exception as e:
-                # Suppress errors to not interrupt main downloader thread
-                pass
+                print(f"\033[1;31m[ERROR] Failed to schedule Telegram mirror task: {e}\033[0m", file=sys.stderr)
                 
     # 2. Cloud Backup (Rclone)
     if config.get("cloud_upload_enabled", False):
@@ -183,11 +184,13 @@ async def process_post_download_backups(client, file_path, chat_name, caption=""
             cmd = ["rclone", action, file_path, rclone_dest]
             
             try:
-                # Run as background subprocess
-                subprocess.Popen(
-                    cmd, 
-                    stdout=subprocess.DEVNULL, 
+                proc = subprocess.Popen(
+                    cmd,
+                    stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL
                 )
-            except Exception:
-                pass
+                ret = proc.poll()
+                if ret not in (None, 0):
+                    print(f"\033[1;31m[ERROR] rclone {action} exited immediately with code {ret} for '{file_path}'.\033[0m", file=sys.stderr)
+            except OSError as e:
+                print(f"\033[1;31m[ERROR] Failed to launch rclone {action} for '{file_path}': {e}\033[0m", file=sys.stderr)

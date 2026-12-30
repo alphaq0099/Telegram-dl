@@ -1,24 +1,13 @@
 import os
-import sys
-import json
 import asyncio
 from datetime import datetime
 import questionary
 from telethon import events
 from tqdm import tqdm
-from utils.download import get_config, download_message_media
+from utils.config import get_config, update_config
+from utils.download import download_message_media
 from utils.parser import resolve_chat_entity
-
-from utils.auth import PROJECT_ROOT
-
-def update_config(new_config):
-    """Saves changes back to config.json."""
-    config_path = os.path.join(PROJECT_ROOT, 'config.json')
-    try:
-        with open(config_path, 'w', encoding='utf-8') as f:
-            json.dump(new_config, f, indent=2)
-    except Exception as e:
-        print(f"\033[1;31m[ERROR] Failed to save configuration: {str(e)}\033[0m", file=sys.stderr)
+from utils.telegram_helpers import format_chat_title, format_entity_label
 
 async def handle_daemon_menu(client, custom_style):
     """Sub-menu to manage the Live Monitor Daemon."""
@@ -95,28 +84,9 @@ async def add_monitored_chat(client, config, custom_style):
         print("\n🔍 \033[1;36mResolving chat entity...\033[0m")
         entity = await resolve_chat_entity(client, chat_input)
         entity_id = entity.id
-        # Resolve the title robustly (handling channels/groups vs users/bots)
-        title = getattr(entity, 'title', None)
-        if not title:
-            first_name = getattr(entity, 'first_name', None)
-            last_name = getattr(entity, 'last_name', None)
-            if first_name:
-                title = f"{first_name} {last_name}".strip() if last_name else first_name
-            else:
-                title = getattr(entity, 'username', None)
-        if not title:
-            title = str(entity_id)
-            
-        # Append type labels (Bot, Group, Channel, User)
-        from telethon.tl.types import Channel, Chat, User
-        label = "Chat"
-        if isinstance(entity, User):
-            label = "Bot" if entity.bot else "User"
-        elif isinstance(entity, Chat):
-            label = "Group"
-        elif isinstance(entity, Channel):
-            label = "Group" if getattr(entity, 'megagroup', False) else "Channel"
-            
+        # Resolve the title and type label robustly
+        title = format_chat_title(entity, fallback=str(entity_id))
+        label = format_entity_label(entity)
         title = f"{title} ({label})"
         
         # Determine the identifier to save
@@ -308,16 +278,7 @@ async def run_live_monitor(client, monitored_chats):
                 
             try:
                 chat = await event.get_chat()
-                chat_title = getattr(chat, 'title', None)
-                if not chat_title:
-                    first_name = getattr(chat, 'first_name', None)
-                    last_name = getattr(chat, 'last_name', None)
-                    if first_name:
-                        chat_title = f"{first_name} {last_name}".strip() if last_name else first_name
-                    else:
-                        chat_title = getattr(chat, 'username', None)
-                if not chat_title:
-                    chat_title = "Unknown Chat"
+                chat_title = format_chat_title(chat, fallback="Unknown Chat")
             except Exception:
                 chat_title = str(event.chat_id)
                 

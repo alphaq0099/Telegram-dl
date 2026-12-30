@@ -1,15 +1,13 @@
 import os
 import sys
-import sqlite3
 import hashlib
 import asyncio
 import questionary
 from tqdm import tqdm
-from utils.download import get_config
+from utils.config import get_config
+from utils.archive import DB_PATH, delete_archive_record, find_duplicate_entries
 
 from utils.auth import PROJECT_ROOT
-
-DB_PATH = os.path.join(PROJECT_ROOT, "archive.db")
 
 def get_fast_hash(file_path):
     """
@@ -43,16 +41,12 @@ def get_fast_hash(file_path):
     except Exception:
         return None
 
-def delete_db_record(file_name):
-    """Removes file metadata record from sqlite3 download history."""
-    if not os.path.exists(DB_PATH):
+def delete_db_record(chat_id, message_id):
+    """Removes a specific file metadata record from sqlite3 archive by (chat_id, message_id)."""
+    if chat_id is None or not message_id:
         return
     try:
-        conn = sqlite3.connect(DB_PATH)
-        cursor = conn.cursor()
-        cursor.execute("DELETE FROM archive WHERE filename = ?", (file_name,))
-        conn.commit()
-        conn.close()
+        delete_archive_record(str(chat_id), int(message_id))
     except Exception:
         pass
 
@@ -61,8 +55,7 @@ async def run_duplicate_checker(custom_style):
     config = get_config()
     download_dir = config.get("download_dir", "./downloads")
     if not os.path.isabs(download_dir):
-        project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        download_dir = os.path.join(project_root, download_dir)
+        download_dir = os.path.join(PROJECT_ROOT, download_dir)
         
     while True:
         os.system('cls' if os.name == 'nt' else 'clear')
@@ -92,32 +85,25 @@ async def run_duplicate_checker(custom_style):
                 
             print("\n🔍 \033[1;36mScanning database download logs...\033[0m")
             try:
-                conn = sqlite3.connect(DB_PATH)
-                cursor = conn.cursor()
-                cursor.execute("""
-                    SELECT filename, file_size, group_concat(chat_name), group_concat(message_id)
-                    FROM archive
-                    GROUP BY filename, file_size
-                    HAVING COUNT(*) > 1 AND file_size > 0
-                """)
-                rows = cursor.fetchall()
-                conn.close()
+                rows = find_duplicate_entries()
                 
                 # Check actual file existence for these DB duplicates
-                for filename, file_size, chats_str, ids_str in rows:
-                    chats = chats_str.split(',')
-                    ids = ids_str.split(',')
+                for filename, file_size, entries in rows:
                     existing_paths = []
                     
                     # Search disk for the files registered under these paths
-                    for i, chat in enumerate(chats):
+                    for entry in entries:
+                        chat = entry.get("chat_name") or ""
+                        if not chat:
+                            continue
                         chat_path = os.path.join(download_dir, chat)
                         possible_path = os.path.join(chat_path, filename)
                         if os.path.exists(possible_path):
                             existing_paths.append({
                                 "path": possible_path,
                                 "chat": chat,
-                                "message_id": ids[i] if i < len(ids) else 0
+                                "chat_id": entry.get("chat_id"),
+                                "message_id": entry.get("message_id", 0)
                             })
                             
                     if len(existing_paths) > 1:
@@ -165,7 +151,7 @@ async def run_duplicate_checker(custom_style):
                 if len(paths) > 1:
                     group_key = f"Group {group_idx} ({os.path.basename(paths[0])})"
                     group_idx += 1
-                    duplicate_groups[group_key] = [{"path": p, "chat": os.path.basename(os.path.dirname(p)), "message_id": 0} for p in paths]
+                    duplicate_groups[group_key] = [{"path": p, "chat": os.path.basename(os.path.dirname(p)), "chat_id": None, "message_id": 0} for p in paths]
                     
         # 3. Present Results & Deletion Options
         total_groups = len(duplicate_groups)
@@ -231,7 +217,7 @@ async def run_duplicate_checker(custom_style):
                         try:
                             sz = os.path.getsize(p)
                             os.remove(p)
-                            delete_db_record(os.path.basename(p))
+                            delete_db_record(item.get("chat_id"), item.get("message_id"))
                             deleted_count += 1
                             freed_bytes += sz
                         except Exception as e:

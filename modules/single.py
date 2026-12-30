@@ -1,5 +1,5 @@
 import sys
-from utils.parser import parse_telegram_link, parse_chat_identifier
+from utils.parser import parse_telegram_link
 from utils.download import download_message_media
 
 async def download_single(client, link_or_input: str, override_types=None):

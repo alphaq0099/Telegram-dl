@@ -2,7 +2,7 @@ import sys
 import asyncio
 from tqdm import tqdm
 from utils.parser import parse_telegram_link
-from utils.download import download_message_media, get_config
+from utils.download import download_message_media
 
 async def download_range(client, start_link: str, end_link: str, override_types=None):
     """
@@ -38,9 +38,6 @@ async def download_range(client, start_link: str, end_link: str, override_types=
     target_topic_id = start_topic_id
     min_id = min(start_msg_id, end_msg_id)
     max_id = max(start_msg_id, end_msg_id)
-    
-    config = get_config()
-    max_concurrent = config.get("max_concurrent_downloads", 3)
     
     print(f"\n🚀 \033[1;36mPreparing to process messages in ID range {min_id} to {max_id} inside chat {chat_id}...\033[0m")
     
@@ -88,8 +85,7 @@ async def download_range(client, start_link: str, end_link: str, override_types=
         total_found = len(messages_list)
         tqdm.write(f"📊 Found \033[1;32m{total_found}\033[0m active messages in the specified range/topic.")
         
-        # Download them in batches to respect concurrency limits
-        sem = asyncio.Semaphore(max_concurrent)
+        # Download them in batches (concurrency is governed by the global semaphore in utils.download)
         batch_size = 100
         for i in range(0, total_found, batch_size):
             batch_messages = messages_list[i:i + batch_size]
@@ -101,11 +97,7 @@ async def download_range(client, start_link: str, end_link: str, override_types=
                     skip_count += 1
                     continue
                     
-                async def sem_download(m=msg):
-                    async with sem:
-                        return await download_message_media(client, m, chat_id, override_types)
-                        
-                tasks.append(sem_download())
+                tasks.append(download_message_media(client, msg, chat_id, override_types))
                 
             if tasks:
                 results = await asyncio.gather(*tasks, return_exceptions=True)

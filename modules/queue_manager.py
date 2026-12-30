@@ -4,7 +4,6 @@ import json
 import asyncio
 from datetime import datetime, timedelta
 import questionary
-from utils.download import get_config
 from modules.single import download_single
 from modules.range import download_range
 from modules.full import download_full
