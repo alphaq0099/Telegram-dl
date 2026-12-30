@@ -128,8 +128,9 @@ def test_get_archive_stats(tmp_path, monkeypatch):
     assert stats["total_files"] == 3
     assert stats["total_size"] == 6000
     assert stats["avg_size"] == 2000
-    assert stats["media_breakdown"]["photo"] == 2
-    assert stats["media_breakdown"]["video"] == 1
+    breakdown_counts = {mtype: count for mtype, count, _size in stats["media_breakdown"]}
+    assert breakdown_counts["photo"] == 2
+    assert breakdown_counts["video"] == 1
     assert len(stats["top_chats"]) == 2
     assert stats["largest_candidates"][0][0] == "b.mp4"
     assert stats["largest_candidates"][0][1] == 3000

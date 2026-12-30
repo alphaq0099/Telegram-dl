@@ -1,7 +1,6 @@
 import os
 import json
 import re
-import sys
 import asyncio
 import time
 import shutil

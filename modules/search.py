@@ -2,6 +2,7 @@ import os
 import sys
 import asyncio
 import subprocess
+import unicodedata
 import questionary
 from utils.archive import (
     DB_PATH,
@@ -9,8 +10,9 @@ from utils.archive import (
     get_distinct_chats,
     get_archive_stats,
 )
+from utils.auth import PROJECT_ROOT
 from utils.config import get_config
-import unicodedata
+from utils.telegram_helpers import format_size
 
 def get_display_width(text):
     """Calculates visual terminal column width of a string (handling wide CJK characters/emojis)."""
@@ -31,19 +33,6 @@ def ljust_display(text, width, fillchar=' '):
     disp_width = get_display_width(text)
     padding = max(0, width - disp_width)
     return text + (fillchar * padding)
-
-def format_size(bytes_val):
-    if not bytes_val:
-        return "0 B"
-    if bytes_val >= 1024 * 1024 * 1024:
-        return f"{bytes_val / (1024 * 1024 * 1024):.2f} GB"
-    if bytes_val >= 1024 * 1024:
-        return f"{bytes_val / (1024 * 1024):.2f} MB"
-    if bytes_val >= 1024:
-        return f"{bytes_val / 1024:.2f} KB"
-    return f"{bytes_val} B"
-
-from utils.auth import PROJECT_ROOT
 
 def find_file_on_disk(chat_id, chat_name, filename):
     """Attempts to find the downloaded file in the download directory."""

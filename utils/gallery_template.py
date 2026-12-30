@@ -1,5 +1,4 @@
 import html
-import os
 
 
 def _normalize_tg_chat_id(chat_id):

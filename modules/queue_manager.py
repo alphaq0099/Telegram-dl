@@ -1,5 +1,4 @@
 import os
-import sys
 import json
 import asyncio
 from datetime import datetime, timedelta

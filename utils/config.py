@@ -73,17 +73,22 @@ update_config = save_config
 def get_config() -> dict:
     """Reads configuration from config.json, merging over DEFAULT_CONFIG."""
     config_path = _config_path()
-    if not os.path.exists(config_path):
+    with _config_lock:
+        if not os.path.exists(config_path):
+            need_create = True
+        else:
+            need_create = False
+            try:
+                with open(config_path, "r", encoding="utf-8") as f:
+                    user_config = json.load(f)
+                if not isinstance(user_config, dict):
+                    return DEFAULT_CONFIG.copy()
+                merged = DEFAULT_CONFIG.copy()
+                merged.update(user_config)
+                return merged
+            except Exception:
+                return DEFAULT_CONFIG.copy()
+    if need_create:
         defaults = DEFAULT_CONFIG.copy()
         save_config(defaults)
         return defaults
-    try:
-        with open(config_path, "r", encoding="utf-8") as f:
-            user_config = json.load(f)
-        if not isinstance(user_config, dict):
-            return DEFAULT_CONFIG.copy()
-        merged = DEFAULT_CONFIG.copy()
-        merged.update(user_config)
-        return merged
-    except Exception:
-        return DEFAULT_CONFIG.copy()

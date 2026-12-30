@@ -33,9 +33,12 @@ async def download_full(client, chat_input: str, override_types=None, limit=None
     skip_count = 0
     processed_count = 0
     
-    # Get config and initialize worker pool
+    # Get config and initialize worker pool (clamp >= 1 to prevent queue deadlock)
     config = get_config()
-    max_concurrent = config.get("max_concurrent_downloads", 3)
+    try:
+        max_concurrent = max(1, int(config.get("max_concurrent_downloads", 3)))
+    except (TypeError, ValueError):
+        max_concurrent = 3
     
     # Lock for thread-safe increments
     stats_lock = asyncio.Lock()
